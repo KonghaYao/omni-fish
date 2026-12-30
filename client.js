@@ -914,8 +914,8 @@ window.__ModuleLoader__.load({
       base.addColorStop(0, '#ffffff');
       base.addColorStop(0.42, '#fdfdff');
       base.addColorStop(0.7, '#f4f5fa');
-      base.addColorStop(0.88, '#e2e5ee');
-      base.addColorStop(1, '#c6cad6');
+      base.addColorStop(0.88, '#dfe2ec');
+      base.addColorStop(1, '#bfc4d1');
       ctx.fillStyle = base;
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -927,8 +927,8 @@ window.__ModuleLoader__.load({
       const shade = ctx.createLinearGradient(0.18 * w, 0.08 * h, 0.92 * w, 1.0 * h);
       shade.addColorStop(0, 'rgba(255,255,255,0)');
       shade.addColorStop(0.55, 'rgba(130,142,170,0)');
-      shade.addColorStop(0.78, 'rgba(110,122,150,.22)');
-      shade.addColorStop(1, 'rgba(78,92,124,.5)');
+      shade.addColorStop(0.76, 'rgba(110,122,150,.28)');
+      shade.addColorStop(1, 'rgba(70,84,116,.58)');
       ctx.fillStyle = shade;
       ctx.fillRect(0, 0, w, h);
       const highlight = ctx.createRadialGradient(0.34 * w, 0.2 * h, 0.01 * w, 0.36 * w, 0.22 * h, 0.5 * w);
@@ -994,6 +994,21 @@ window.__ModuleLoader__.load({
       ctx.closePath();
       ctx.fill();
       ctx.restore();
+      // 右端 橙→黄→青 副弧
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.006) + 'px)';
+      const rightArc = ctx.createLinearGradient(0.72 * w, 0, 0.98 * w, 0);
+      rightArc.addColorStop(0, 'rgba(255,138,47,.9)');
+      rightArc.addColorStop(0.6, 'rgba(255,196,80,.9)');
+      rightArc.addColorStop(1, 'rgba(120,220,255,.85)');
+      ctx.fillStyle = rightArc;
+      ctx.beginPath();
+      ctx.moveTo(0.72 * w, (0.455 + wob) * h);
+      ctx.bezierCurveTo(0.80 * w, (0.40 + wob) * h, 0.90 * w, (0.42 + wob) * h, 0.97 * w, (0.48 + wob) * h);
+      ctx.bezierCurveTo(0.90 * w, (0.54 + wob) * h, 0.80 * w, (0.53 + wob) * h, 0.72 * w, (0.455 + wob) * h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
       // 中间白色高光带
       ctx.save();
       ctx.filter = 'blur(' + (w * 0.004) + 'px)';
@@ -1016,7 +1031,7 @@ window.__ModuleLoader__.load({
       // 玻璃反光叠加（不完全盖住丝带）
       ctx.save();
       const sheen = ctx.createRadialGradient(0.3 * w, 0.18 * h, 0.01 * w, 0.32 * w, 0.2 * h, 0.42 * w);
-      sheen.addColorStop(0, 'rgba(255,255,255,.72)');
+      sheen.addColorStop(0, 'rgba(255,255,255,.66)');
       sheen.addColorStop(0.5, 'rgba(255,255,255,.18)');
       sheen.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = sheen;
