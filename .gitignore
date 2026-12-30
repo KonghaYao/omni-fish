@@ -4,3 +4,5 @@ node_modules/
 *.tmp
 .DS_Store
 .omni-memory.json
+
+.omni-voices/
