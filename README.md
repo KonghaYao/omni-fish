@@ -73,7 +73,7 @@ flowchart LR
    dsh plugin --profile <your-profile> add /path/to/omni-fish
    ```
 2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
-3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 浮窗（可收起为圆球）；不再需要从右侧栏打开。
+3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 小圆球（默认收起）；点击圆球直接开始/结束通话，点击圆球右上角的向上箭头展开浮窗；小球可拖动。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
 
@@ -132,7 +132,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 ## 使用
 
-1. 点击右下角 **omni-fish** 浮窗圆球（或展开浮窗）。
+1. 点击右下角 **omni-fish** 小圆球直接开始/结束通话；点圆球右上角的向上箭头展开消息/设置浮窗。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。

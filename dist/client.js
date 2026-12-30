@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
         const { useState, useEffect, useRef } = React;
         const FLOATING_OVERLAY_ID = 'omni-fish.floating';
         const FLOATING_ORDER = 100;
-        const FLOAT_PREFS_KEY = 'ofish.floating.v1';
+        const FLOAT_PREFS_KEY = 'ofish.floating.v2';
         const FLOAT_NARROW_QUERY = '(max-width: 1180px)';
         const IS_DESKTOP = typeof window !== 'undefined' && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
         // ---- 主题 token（带 fallback） ----
@@ -792,20 +792,6 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary,#6b7280);
 }
 .ofish-orb-control-wrap.is-on .ofish-orb-control-label { color: var(--ofish-accent,#2563eb); font-weight: 600; }
-.ofish-launcher-call {
-  position: absolute; right: -6px; bottom: -4px; z-index: 4;
-  width: 32px; height: 32px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%;
-  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
-  background: var(--dsw-alias-bg-base,#fff);
-  color: var(--ofish-accent,#2563eb);
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(15,23,42,.18);
-  transition: transform .15s ease, box-shadow .15s ease;
-}
-.ofish-launcher-call:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(15,23,42,.22); }
-.ofish-launcher-call:disabled { opacity: .5; cursor: not-allowed; transform: none; }
 .ofish-launcher-badge {
   position: absolute; top: 2px; right: 2px; z-index: 5;
   width: 20px; height: 20px;
@@ -814,9 +800,14 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base,#fff);
   color: var(--dsw-alias-label-secondary,#6b7280);
   box-shadow: 0 2px 6px rgba(15,23,42,.18);
-  pointer-events: none;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  padding: 0;
+  pointer-events: auto;
+  cursor: pointer;
   transform: rotate(180deg);
 }
+.ofish-launcher-badge:hover { color: var(--ofish-accent,#2563eb); border-color: rgba(37,99,235,.24); }
+.ofish-orb-wrap.is-launcher { touch-action: none; user-select: none; }
 .ofish-session-warning {
   display: flex; align-items: flex-start; gap: 6px;
   max-width: 100%; padding: 5px 8px; border-radius: 9px;
@@ -1954,7 +1945,7 @@ void main() {
             if (initialPrefsRef.current === null)
                 initialPrefsRef.current = readFloatingPrefs();
             const initialPrefs = initialPrefsRef.current;
-            const [collapsed, setCollapsed] = useState(initialPrefs.collapsed === true);
+            const [collapsed, setCollapsed] = useState(initialPrefs.collapsed !== false);
             const [messagesOpen, setMessagesOpen] = useState(false);
             const [settingsOpen, setSettingsOpen] = useState(false);
             const [position, setPosition] = useState(() => {
@@ -2032,6 +2023,8 @@ void main() {
             const rootRef = useRef(null);
             const windowRef = useRef(null);
             const dragRef = useRef(null);
+            const orbDragRef = useRef(null);
+            const lastOrbDragEndRef = useRef(0);
             const startedCallRef = useRef(false);
             const wasConnectedRef = useRef(false);
             const qualityRef = useRef(quality);
@@ -2263,12 +2256,10 @@ void main() {
                     sessionId: sessionInfo.id,
                 });
             };
-            // 展开的 orb 点击开始/结束通话；折叠后的 orb 是 launcher，点击展开。
+            // 圆球是主操作：无论展开还是收起，点击 orb 都直接开始/结束通话；展开由右上角箭头负责。
             const onOrbClick = () => {
-                if (collapsed) {
-                    setCollapsed(false);
+                if (Date.now() - lastOrbDragEndRef.current < 250)
                     return;
-                }
                 if (starting)
                     return;
                 onMainClick();
@@ -3053,6 +3044,78 @@ void main() {
                     /* 忽略 */
                 }
             };
+            // 收起态的小球直接拖动（带 5px 阈值，拖动后不触发点击开始/结束通话）。
+            const onOrbPointerDown = (event) => {
+                if (!collapsed)
+                    return;
+                if (event.button !== undefined && event.button !== 0)
+                    return;
+                const target = event.target;
+                if (target && typeof target.closest === 'function' && target.closest('button'))
+                    return;
+                const root = rootRef.current;
+                const win = windowRef.current;
+                if (!root || !win)
+                    return;
+                const rootRect = root.getBoundingClientRect();
+                const winRect = win.getBoundingClientRect();
+                orbDragRef.current = {
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    startRight: rootRect.right - winRect.right,
+                    startBottom: rootRect.bottom - winRect.bottom,
+                    moved: false,
+                };
+                try {
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const onOrbPointerMove = (event) => {
+                const drag = orbDragRef.current;
+                if (!drag || drag.pointerId !== event.pointerId)
+                    return;
+                const dx = event.clientX - drag.startX;
+                const dy = event.clientY - drag.startY;
+                if (!drag.moved && Math.hypot(dx, dy) < 5)
+                    return;
+                drag.moved = true;
+                const root = rootRef.current;
+                const win = windowRef.current;
+                if (!root || !win)
+                    return;
+                const rootRect = root.getBoundingClientRect();
+                const winRect = win.getBoundingClientRect();
+                const margin = 8;
+                const maxRight = Math.max(margin, rootRect.width - winRect.width - margin);
+                const maxBottom = Math.max(margin, rootRect.height - winRect.height - margin);
+                const right = Math.min(Math.max(margin, drag.startRight - dx), maxRight);
+                const bottom = Math.min(Math.max(margin, drag.startBottom - dy), maxBottom);
+                if (typeof event.preventDefault === 'function')
+                    event.preventDefault();
+                setPosition({ right, bottom });
+            };
+            const endOrbDrag = (event) => {
+                const drag = orbDragRef.current;
+                if (!drag)
+                    return;
+                if (event && drag.pointerId !== event.pointerId)
+                    return;
+                orbDragRef.current = null;
+                if (drag.moved)
+                    lastOrbDragEndRef.current = Date.now();
+                try {
+                    if (event && event.currentTarget && typeof event.currentTarget.releasePointerCapture === 'function') {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                    }
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
             const cardButton = (id, label, open, icon, controls, onToggle) => h('button', {
                 id,
                 type: 'button',
@@ -3090,24 +3153,20 @@ void main() {
                             : status.status === 'connecting'
                                 ? 'connecting'
                                 : 'listening';
-            const orbLocked = collapsed ? false : starting || (!connected && !startReady);
+            const orbLocked = starting || (!connected && !startReady);
             const orbClickable = !orbLocked;
-            const orbLabel = collapsed
-                ? '展开 omni-fish 浮窗'
-                : connected
-                    ? '结束通话'
-                    : startReady
-                        ? videoMode
-                            ? '开始视频通话'
-                            : '开始语音通话'
-                        : startBlockedReason || '正在检查通话状态…';
-            const orbTitle = collapsed
-                ? '点击展开 omni-fish 浮窗'
-                : connected
-                    ? '点击结束通话'
-                    : startReady
-                        ? '点击开始通话'
-                        : startBlockedReason || '正在检查通话状态…';
+            const orbLabel = connected
+                ? '结束通话'
+                : startReady
+                    ? videoMode
+                        ? '开始视频通话'
+                        : '开始语音通话'
+                    : startBlockedReason || '正在检查通话状态…';
+            const orbTitle = connected
+                ? '点击结束通话'
+                : startReady
+                    ? '点击开始通话'
+                    : startBlockedReason || '正在检查通话状态…';
             const orbWrap = h('div', {
                 className: 'ofish-orb-wrap' +
                     (connected ? ' is-live' : '') +
@@ -3120,6 +3179,11 @@ void main() {
                 'aria-disabled': orbLocked ? 'true' : undefined,
                 title: orbTitle,
                 onClick: onOrbClick,
+                onPointerDown: onOrbPointerDown,
+                onPointerMove: onOrbPointerMove,
+                onPointerUp: endOrbDrag,
+                onPointerCancel: endOrbDrag,
+                onLostPointerCapture: endOrbDrag,
                 onKeyDown: (e) => {
                     if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
                         e.preventDefault();
@@ -3134,7 +3198,18 @@ void main() {
                     WebkitClipPath: 'circle(50% at 50% 50%)',
                     borderRadius: '50%',
                 },
-            }, h(OrbCanvas, { state: orbState })), collapsed ? h('span', { className: 'ofish-launcher-badge', 'aria-hidden': 'true' }, iconChevron(12)) : null);
+            }, h(OrbCanvas, { state: orbState })), collapsed
+                ? h('button', {
+                    type: 'button',
+                    className: 'ofish-launcher-badge',
+                    title: '展开 omni-fish 浮窗',
+                    'aria-label': '展开 omni-fish 浮窗',
+                    onClick: (event) => {
+                        event.stopPropagation();
+                        setCollapsed(false);
+                    },
+                }, iconChevron(12))
+                : null);
             const cameraDisabled = videoControlsLocked && !video;
             const cameraControl = h('div', { className: 'ofish-orb-control-wrap' + (video ? ' is-on' : '') }, h('button', {
                 type: 'button',
@@ -3163,22 +3238,7 @@ void main() {
                 disabled: screenDisabled,
                 onClick: () => toggleScreen(!screenOn),
             }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
-            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, collapsed
-                ? h('button', {
-                    type: 'button',
-                    className: 'ofish-launcher-call',
-                    'aria-label': connected ? '结束通话' : '开始通话',
-                    title: connected
-                        ? '结束通话'
-                        : startReady
-                            ? videoMode
-                                ? '开始视频通话'
-                                : '开始语音通话'
-                            : startBlockedReason || '正在检查通话状态…',
-                    disabled: starting || (!connected && !startReady),
-                    onClick: onMainClick,
-                }, connected ? iconStop(15) : iconVideo(16))
-                : h('div', { className: 'ofish-orb-controls' }, cameraControl, screenControl)), !collapsed
+            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed ? h('div', { className: 'ofish-orb-controls' }, cameraControl, screenControl) : null), !collapsed
                 ? h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel))
                 : null, !collapsed && (sessionBindingMismatch || sessionSwitchedDuringCall)
                 ? h('div', { className: 'ofish-session-warning', role: 'status' }, iconAlert(13), h('span', null, sessionBindingMismatch
