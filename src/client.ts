@@ -953,6 +953,11 @@ window.__ModuleLoader__.load({
 /* 窄屏：卡片进入窗口流内，一次只保留一张；宽屏卡片仍在左侧浮层 */
 .ofish-floating.is-narrow .ofish-window { overflow-y: auto; }
 .ofish-floating.is-default-position .ofish-float-cards { top: 0; bottom: auto; align-items: flex-start; }
+.ofish-floating.is-cards-right .ofish-float-cards { right: auto; left: calc(100% + 14px); }
+.ofish-floating.is-cards-stacked .ofish-float-cards { flex-direction: column; align-items: flex-start; }
+.ofish-floating.is-cards-stacked .ofish-float-card {
+  max-height: min(38vh, 480px, calc(var(--ofish-frame-h, 100vh) - 80px));
+}
 .ofish-floating.is-narrow .ofish-float-cards {
   position: static; right: auto; bottom: auto;
   align-items: stretch; justify-content: stretch;
@@ -2475,25 +2480,9 @@ void main() {
             const rootRect = root.getBoundingClientRect();
             const winRect = win.getBoundingClientRect();
             const margin = FLOAT_EDGE_MARGIN;
-            const floatingCards = !collapsed && !narrowLayout && (messagesOpen || settingsOpen);
-            let cardReserve = 0;
-            let cardHeightReserve = 0;
-            if (floatingCards) {
-              const cards = cardsRef.current;
-              const cardRect = cards ? cards.getBoundingClientRect() : null;
-              const measured = cardRect ? cardRect.width : 0;
-              const fallback =
-                (messagesOpen ? 360 : 0) +
-                (settingsOpen ? 360 : 0) +
-                (messagesOpen && settingsOpen ? FLOAT_CARD_GAP : 0);
-              cardReserve = (measured > 0 ? measured : fallback) + FLOAT_CARD_GAP;
-              cardHeightReserve = cardRect ? cardRect.height : 0;
-            }
-            const maxRight = Math.max(margin, rootRect.width - winRect.width - cardReserve - margin);
-            const maxBottom = Math.max(
-              margin,
-              Math.min(rootRect.height - winRect.height - margin, rootRect.height - cardHeightReserve - margin),
-            );
+            // 卡片改为独立的侧边浮层；打开卡片不再推挤窗口位置。
+            const maxRight = Math.max(margin, rootRect.width - winRect.width - margin);
+            const maxBottom = Math.max(margin, rootRect.height - winRect.height - margin);
             const right = Math.min(Math.max(margin, p.right), maxRight);
             const bottom = Math.min(Math.max(margin, p.bottom), maxBottom);
             return right === p.right && bottom === p.bottom ? p : { right, bottom };
@@ -3840,9 +3829,16 @@ void main() {
         h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '取消静音' : '静音'),
       );
 
-      // 默认位置在 frame 顶部居中；宽屏卡片在窗口左侧时，把整个「卡片+窗口」组居中，避免卡片被 frame 裁掉。
-      const defaultCardCount = collapsed ? 0 : (messagesOpen ? 1 : 0) + (settingsOpen ? 1 : 0);
-      const defaultCardShift = !narrowLayout ? defaultCardCount * 187 : 0;
+      // 卡片只做侧边弹层，不再通过移动窗口来给卡片腾空间；窗口位置始终由用户/默认锚点决定。
+      const cardsVisible = !collapsed && (messagesOpen || settingsOpen);
+      const cardsStacked = cardsVisible && !narrowLayout && messagesOpen && settingsOpen;
+      const cardsNeed = 360 + FLOAT_CARD_GAP;
+      let cardsSide = 'left';
+      if (cardsVisible && !narrowLayout) {
+        const leftSpace = position ? frameSize.width - position.right - 372 : (frameSize.width - 372) / 2;
+        const rightSpace = position ? position.right : (frameSize.width - 372) / 2;
+        if (leftSpace < cardsNeed && rightSpace >= leftSpace) cardsSide = 'right';
+      }
 
       const userLineBlock = userLine
         ? h(
@@ -3857,7 +3853,7 @@ void main() {
                   const windowWidth = collapsed ? 76 : 372;
                   return {
                     top: '48px',
-                    right: `calc(50% + ${windowWidth / 2 + 12 - defaultCardShift}px)`,
+                    right: `calc(50% + ${windowWidth / 2 + 12}px)`,
                   };
                 }
                 const windowWidth = collapsed ? 76 : 372;
@@ -4405,7 +4401,9 @@ void main() {
             'ofish-floating' +
             (collapsed ? ' is-collapsed' : '') +
             (narrowLayout ? ' is-narrow' : '') +
-            (position ? '' : ' is-default-position'),
+            (position ? '' : ' is-default-position') +
+            (cardsVisible && !narrowLayout && cardsSide === 'right' ? ' is-cards-right' : '') +
+            (cardsStacked ? ' is-cards-stacked' : ''),
           ref: rootRef,
           style: {
             position: 'absolute',
@@ -4433,9 +4431,7 @@ void main() {
                   left: 'auto',
                   transform: 'none',
                 }
-              : defaultCardShift > 0
-                ? { left: `calc(50% + ${defaultCardShift}px)` }
-                : undefined,
+              : undefined,
           },
           h(
             'div',

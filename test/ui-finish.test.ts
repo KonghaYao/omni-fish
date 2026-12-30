@@ -592,3 +592,22 @@ describe('静音模式指示', () => {
     expect(text, '静音控制按钮可切换').toContain("aria-label': soundMuted ? '取消静音' : '静音'");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6. 弹窗卡片不改变浮窗位置。
+// ---------------------------------------------------------------------------
+
+describe('卡片弹窗不改变浮窗位置', () => {
+  it('does not shift the window when cards open; cards adapt to the available side', () => {
+    const text = sourceFile.text;
+    expect(text, '不应再按卡片数横向移动窗口').not.toContain('defaultCardShift');
+    expect(text, '卡片应选择左侧或右侧').toContain('cardsSide');
+    expect(text, '卡片布局不应使用基于卡片宽度的窗口 left 偏移').not.toMatch(
+      /left:\s*`calc\(50% \+ \$\{defaultCardShift/,
+    );
+    expect(text, '两个卡片同时打开时应纵向堆叠而不是推挤窗口').toContain("cardsSide === 'right'");
+    expect(text, '卡片容器应支持左右翻转').toContain('.ofish-floating.is-cards-right .ofish-float-cards');
+    expect(text, '两个卡片上下堆叠').toContain('.ofish-floating.is-cards-stacked .ofish-float-cards');
+    expect(text, '打开卡片不应再为卡片预留窗口位置').not.toContain('cardReserve');
+  });
+});
