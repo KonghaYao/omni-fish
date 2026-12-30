@@ -52,7 +52,7 @@ flowchart LR
    - 主任务：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，tool_result 立刻返回 `[task_id: main-N]`；主 agent 在 `agent/turn-stopping` 时把最终答复转成 `input.standalone_event`（「【后台任务结果 …】」）推给 omni。
    - 独立任务：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
 4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
-5. 长期记忆：会话结束（`/stop`、MiniCPM `closed`）、任务结束时，若「已变旧」的对话攒够 8 条（保留最近 16 条原文不压），后台用 subagent（label `omni-memory-compact`）把「旧 compact + 这批旧对话」**整体重写**成新的 `.omni-memory.json`；节流 60 秒、同一时间只跑一次、60 秒超时，失败保留旧记忆。
+5. 长期记忆：会话结束（`/stop`、MiniCPM `closed`）、任务结束时，若「已变旧」的对话攒够 8 条（保留最近 16 条原文不压），后台用 subagent（label `omni-memory-compact`）把「旧 compact + 这批旧对话」**整体重写**成新的 `.omni-memory.json`；节流 60 秒、同一时间只跑一次、180 秒超时，失败保留旧记忆。
 
 ## 安装
 
