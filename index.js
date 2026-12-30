@@ -203,7 +203,8 @@ export function apply(ctx, config = {}) {
   // ---- 委派 / transcript 去重辅助 ----
   const normalizeMessage = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const DEDUPE_RECENT_MS = 5000;
-  const DEDUPE_TRANSCRIPT_ROLES = new Set(['agent', 'task', 'assistant']);
+  const DEDUPE_TRANSCRIPT_ROLES = new Set(['agent', 'task', 'assistant', 'tool']);
+  const ASSISTANT_CHUNK_MERGE_GAP_MS = 3000;
 
   const taskMatchesMessage = (entry, normalized) => {
     if (!entry || normalized === '') return false;
@@ -219,6 +220,46 @@ export function apply(ctx, config = {}) {
     const b = Number(next.ts);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
     return a === b || Math.abs(b - a) < windowMs;
+  };
+
+  // 同一轮 omni 语音会被拆成多个 spoken.delta，相邻 assistant 文本 chunks 在短时间窗口内合并成一条，
+  // 避免消息详情/对话里出现一行一个片段。不同轮次之间通常间隔数秒以上，不会被误合并。
+  const mergeAssistantTranscriptChunks = (list, gapMs = ASSISTANT_CHUNK_MERGE_GAP_MS) => {
+    const out = [];
+    for (const m of list) {
+      if (!m || typeof m !== 'object') continue;
+      const prev = out[out.length - 1];
+      const a = Number(prev && prev.ts);
+      const b = Number(m.ts);
+      if (m.role === 'assistant' && prev && prev.role === 'assistant'
+        && typeof prev.text === 'string' && typeof m.text === 'string'
+        && Number.isFinite(a) && Number.isFinite(b) && b >= a && b - a <= gapMs) {
+        prev.text += m.text;
+        prev.ts = m.ts;
+        continue;
+      }
+      out.push({ ...m });
+    }
+    return out;
+  };
+
+  const toolCallTranscriptText = (name, rawArguments) => {
+    const toolName = typeof name === 'string' && name !== '' ? name : 'tool';
+    let argsText = '';
+    if (typeof rawArguments === 'string' && rawArguments.trim() !== '') {
+      try {
+        const parsed = JSON.parse(rawArguments);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          argsText = typeof parsed.message === 'string' ? parsed.message : JSON.stringify(parsed);
+        } else {
+          argsText = String(parsed);
+        }
+      } catch {
+        argsText = rawArguments;
+      }
+    }
+    const summary = String(argsText).replace(/\s+/g, ' ').trim();
+    return summary === '' ? toolName : toolName + '：' + summary;
   };
 
   const dedupeTranscriptList = (list, windowMs) => {
@@ -297,7 +338,8 @@ export function apply(ctx, config = {}) {
         const loaded = savedHistory.transcript
           .filter((m) => m && typeof m === 'object' && typeof m.role === 'string' && typeof m.text === 'string')
           .map((m) => ({ ...m }));
-        const cleaned = dedupeTranscriptList(loaded, 1000);
+        const deduped = dedupeTranscriptList(loaded, 1000);
+        const cleaned = mergeAssistantTranscriptChunks(deduped);
         if (cleaned.length !== loaded.length) historyCleaned = true;
         state.transcript = cleaned.slice(-HISTORY_TRANSCRIPT_LIMIT);
       }
@@ -611,12 +653,30 @@ export function apply(ctx, config = {}) {
     return url.toString();
   };
 
+  let lastAssistantChunk = null;
   const push = (entry) => {
     if (!entry || typeof entry !== 'object') return;
     const prev = state.transcript[state.transcript.length - 1];
-    // 防御性去重：相邻同 role、同文本、时间差很小（同 ts 或 <1.5s）的重复条目不写入。
-    // user 消息不拦（用户可能真的连说两遍相同的话）。
-    if (DEDUPE_TRANSCRIPT_ROLES.has(entry.role) && isDuplicateTranscriptEntry(prev, entry, 1500)) return;
+    if (entry.role === 'assistant') {
+      // 同一个 spoken 分片可能在相邻事件中重复出现；按上一条原始 assistant 分片去重。
+      if (lastAssistantChunk !== null && lastAssistantChunk.text === entry.text
+        && Math.abs(Number(entry.ts) - Number(lastAssistantChunk.ts)) < 1500) return;
+      lastAssistantChunk = { text: entry.text, ts: entry.ts };
+      const a = Number(prev && prev.ts);
+      const b = Number(entry.ts);
+      if (prev && prev.role === 'assistant' && typeof prev.text === 'string' && typeof entry.text === 'string'
+        && Number.isFinite(a) && Number.isFinite(b) && b >= a && b - a <= ASSISTANT_CHUNK_MERGE_GAP_MS) {
+        prev.text += entry.text;
+        prev.ts = entry.ts;
+        scheduleHistoryWrite();
+        return;
+      }
+    } else {
+      lastAssistantChunk = null;
+      // 防御性去重：相邻同 role、同文本、时间差很小（同 ts 或 <1.5s）的重复条目不写入。
+      // user 消息不拦（用户可能真的连说两遍相同的话）。
+      if (DEDUPE_TRANSCRIPT_ROLES.has(entry.role) && isDuplicateTranscriptEntry(prev, entry, 1500)) return;
+    }
     state.transcript.push(entry);
     if (state.transcript.length > HISTORY_TRANSCRIPT_LIMIT) state.transcript.splice(0, state.transcript.length - HISTORY_TRANSCRIPT_LIMIT);
     scheduleHistoryWrite();
@@ -1181,6 +1241,9 @@ export function apply(ctx, config = {}) {
   };
 
   const onEvent = async (ev) => {
+    if (ev.type === 'tool_call') {
+      push({ role: 'tool', text: toolCallTranscriptText(ev.name, ev.arguments), ts: Date.now(), toolName: ev.name });
+    }
     if (ev.type === 'tool_call' && ev.name === 'delegate_task') {
       // 不在这里 await：omni 可能在前一个任务未结束时继续增量追加需求或开独立任务。
       void handleDelegateTask(ev);

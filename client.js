@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
       task: 'omni 委派任务',
       agent: 'DSH agent 结果',
       assistant: 'omni 说',
+      tool: 'omni 调用工具',
       error: '错误',
     };
     const ROLE_COLORS = {
@@ -48,6 +49,7 @@ window.__ModuleLoader__.load({
       task: C.brand,
       agent: '#3f6fd8',
       assistant: C.brand,
+      tool: '#0f766e',
       error: C.error,
     };
     const STATUS_LABELS = {
@@ -418,6 +420,10 @@ window.__ModuleLoader__.load({
 .ofish-msg--agent {
   background: linear-gradient(135deg, rgba(63,111,216,.10), rgba(63,111,216,.03)), var(--dsw-alias-bg-layer-1,#fff);
   border-color: rgba(63,111,216,.20);
+}
+.ofish-msg--tool {
+  background: linear-gradient(135deg, rgba(15,118,110,.10), rgba(15,118,110,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(15,118,110,.22);
 }
 .ofish-msg--error {
   background: linear-gradient(135deg, rgba(210,63,63,.10), rgba(210,63,63,.03)), var(--dsw-alias-bg-layer-1,#fff);
@@ -2249,7 +2255,7 @@ void main() {
         const role = m && m.role;
         const label = ROLE_LABELS[role] || role || '消息';
         const color = ROLE_COLORS[role] || C.labelSecondary;
-        const roleKey = (role === 'assistant' || role === 'task' || role === 'agent' || role === 'error' || role === 'user')
+        const roleKey = (role === 'assistant' || role === 'task' || role === 'agent' || role === 'error' || role === 'user' || role === 'tool')
           ? role : 'other';
         return h('div', {
           key: i,
