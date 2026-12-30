@@ -13,7 +13,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
   - 独立任务：在 `message` 里写明「**独立执行**」，会调起主 agent 的一个 **subagent** 独立运行；可同时开多个。
   - 带 `task_id` 再次调用即可把**追加/修改词**加到已有任务上。
 - **工具回复结果**：无论主任务还是独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。若 omni 当时未连接（或纯语音会话发不了 standalone），回复会进入持久 MQ（`.omni-outbox.json`），等新会话建立后按入队顺序一次性补发。
-- **可选择声音**：设置页可切换 `refAudioLang`（`zh` / `en` 预设音色），也可配置 `voiceRef`（16kHz 单声道 PCM16 WAV 参考音频，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）；`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
+- **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
@@ -96,7 +96,7 @@ flowchart LR
 
 - **服务连接**：只读显示当前 endpoint。
 - **API Key**：输入后保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
-- **声音**：`refAudioLang`（中文 / English）+ 可选的 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16）；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
+- **声音**：`refAudioLang`（中文 / English，内置音色）；「高级 · 私有化部署」折叠区（默认收起）里是 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16，音色克隆）——**需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点会忽略它**；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
 - **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
 - 桌面 App（Electron 壳）通常仅允许麦克风；摄像头可通过「在浏览器中打开（启用摄像头）」在浏览器 Web GUI 中启用。
@@ -143,7 +143,7 @@ omni-fish/
 
 ## 已知限制
 
-- **semantic-v5 的换声音**：托管端点 `api.modelbest.cn` 按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；自定义参考音频 `voiceRef` 已按协议的 `audioRef` 形状发送，但实测该托管端点的 `session.created` **不回报 `resume.tts_prompt_audio_sha256`**（`/status.voiceCheck.reason = 'unreported'`），且 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频；目前看托管端很可能**不支持**自定义音色，`voiceRef` 对 v4/自建部署或其他方言可能才有效。可切 `ttsPromptShape: 'raw'` 试旧形状；若托管端不支持，保持 `voiceRef` 为空即回到默认音色。
+- **semantic-v5 的换声音**：托管端点 `api.modelbest.cn` 按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；自定义参考音频 `voiceRef` 已按协议的 `audioRef` 形状发送，但实测该托管端点的 `session.created` **不回报 `resume.tts_prompt_audio_sha256`**（`/status.voiceCheck.reason = 'unreported'`），且 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频；目前看托管端**不支持**自定义音色，`voiceRef` 只对私有化部署（或 v4/其他方言）可能有效，因此设置页把它收在「高级 · 私有化部署」折叠区默认隐藏。保持 `voiceRef` 为空即回到默认音色。
 - **语音输入没有本地转写**：只有通过文本输入的内容会以 `role: user` 写入历史；麦克风语音本身不落文字（历史里的内容来自 omni 的发言转写、任务文本与 agent 结果）。
 - **历史注入上限**：最近未压缩对话仍最多 20 条 / 6000 字符；更旧的对话靠长期记忆 compact 保留（可检索度取决于压缩质量，不保证逐字细节）。
 - **长期记忆压缩**：只由 subagent 改写（需要主 agent 与 subagent 服务在线）；压缩失败/超时会保留旧 compact；`systemPrompt` 与 compact 不会互相覆盖。

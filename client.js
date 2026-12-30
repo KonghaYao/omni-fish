@@ -681,6 +681,17 @@ window.__ModuleLoader__.load({
   font-size: 11px; line-height: 1.55;
   color: var(--dsw-alias-label-secondary,#6b7280);
 }
+.ofish-adv { margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--dsw-alias-border-l1,rgba(31,35,41,.12)); }
+.ofish-adv-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 2px 0; background: none; border: none; cursor: pointer;
+  font-size: 11.5px; font-weight: 650; text-align: left;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-adv-toggle:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-adv-chevron { display: inline-block; font-size: 10px; line-height: 1; transition: transform .18s ease; }
+.ofish-adv-toggle[aria-expanded="true"] .ofish-adv-chevron { transform: rotate(90deg); }
+.ofish-adv-panel { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .ofish-footnote {
   display: flex; align-items: center; gap: 6px;
   padding: 0 4px; font-size: 11px; line-height: 1.5;
@@ -1650,6 +1661,7 @@ void main() {
       const [sysMsg, setSysMsg] = useState(null);
       const [voiceLang, setVoiceLang] = useState('zh');
       const [voiceRef, setVoiceRef] = useState('');
+      const [voiceAdvanced, setVoiceAdvanced] = useState(false);
       const [savingVoice, setSavingVoice] = useState(false);
       const [voiceMsg, setVoiceMsg] = useState(null);
 
@@ -2309,16 +2321,28 @@ void main() {
               onChange: (v) => { setVoiceLang(v); setVoiceMsg(null); },
             }),
           ),
-          h('div', { className: 'ofish-field' },
-            h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（可选）'),
-            h('input', {
-              type: 'text', spellCheck: false, className: 'ofish-input',
-              value: voiceRef,
-              placeholder: '/path/to/voice.wav（留空 = 默认音色）',
-              onChange: (e) => { setVoiceRef(e.target.value); setVoiceMsg(null); },
-            }),
-            h('div', { className: 'ofish-help' },
-              '需为 16kHz 单声道 PCM16 WAV；作为 session.init 的 tts_prompt_audio 发送，由模型按该音色合成语音。留空 = 只用 ref_audio_lang 的 zh/en 预置音色。托管端点是否接受 tts_prompt_audio 需实测；保存后下次开始通话生效。'),
+          h('div', { className: 'ofish-help' }, '内置音色由 ref_audio_lang 选择；保存后下次开始通话生效。'),
+          h('div', { className: 'ofish-adv' },
+            h('button', {
+              type: 'button', className: 'ofish-adv-toggle', 'aria-expanded': voiceAdvanced,
+              onClick: () => { setVoiceAdvanced((v) => !v); setVoiceMsg(null); },
+            },
+              h('span', { className: 'ofish-adv-chevron', 'aria-hidden': 'true' }, '\u25B8'),
+              h('span', null, '高级 · 私有化部署'),
+            ),
+            voiceAdvanced ? h('div', { className: 'ofish-adv-panel' },
+              h('div', { className: 'ofish-field' },
+                h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（音色克隆 · 需私有化部署）'),
+                h('input', {
+                  type: 'text', spellCheck: false, className: 'ofish-input',
+                  value: voiceRef,
+                  placeholder: '/path/to/voice.wav（留空 = 默认音色）',
+                  onChange: (e) => { setVoiceRef(e.target.value); setVoiceMsg(null); },
+                }),
+              ),
+              h('div', { className: 'ofish-help ofish-adv-note' },
+                '自定义参考音色（音色克隆）需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点（api.modelbest.cn）会忽略该字段，仍使用默认音色。需为 16kHz 单声道 PCM16 WAV；留空 = 只用 ref_audio_lang 的 zh / en 内置音色；保存后下次开始通话生效。'),
+            ) : null,
           ),
           h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } },
             h('button', {
