@@ -84,7 +84,7 @@ export function apply(ctx, config = {}) {
     lang: config.refAudioLang === 'en' ? 'en' : 'zh',
     refAudioLang: config.refAudioLang === 'en' ? 'en' : 'zh',
     voiceRef: typeof config.voiceRef === 'string' ? config.voiceRef : '',
-    video: config.video !== false,
+    video: config.video === true,
     tools: config.tools !== false,
     quality: config.quality === 'hd' ? 'hd' : 'sd',
     systemPrompt: typeof config.systemPrompt === 'string' ? config.systemPrompt : '',

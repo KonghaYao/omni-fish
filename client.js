@@ -858,7 +858,7 @@ window.__ModuleLoader__.load({
       const panelSessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
       const [tab, setTab] = useState('chat');
       const [config, setConfig] = useState({
-        endpoint: '', refAudioLang: 'zh', voiceRef: '', voiceOptions: [], voiceHint: '', video: true, tools: false,
+        endpoint: '', refAudioLang: 'zh', voiceRef: '', voiceOptions: [], voiceHint: '', video: false, tools: false,
         quality: 'sd', hasKey: false, keyRef: '', systemPrompt: '', defaultSystemPrompt: '',
       });
       const [status, setStatus] = useState({
@@ -866,7 +866,7 @@ window.__ModuleLoader__.load({
         transcript: [], tasks: [], lastError: null,
       });
       const [lang, setLang] = useState('zh');
-      const [video, setVideo] = useState(true);
+      const [video, setVideo] = useState(false);
       const [quality, setQuality] = useState('sd');
       const [starting, setStarting] = useState(false);
       const [localError, setLocalError] = useState(null);
@@ -908,7 +908,7 @@ window.__ModuleLoader__.load({
             if (!alive || !c || typeof c !== 'object') return;
             setConfig(c);
             setLang(c.refAudioLang === 'en' ? 'en' : 'zh');
-            setVideo(c.video !== false);
+            setVideo(c.video === true);
             setQuality(c.quality === 'hd' ? 'hd' : 'sd');
             setSysPrompt(typeof c.systemPrompt === 'string' && c.systemPrompt.trim() !== '' ? c.systemPrompt : (typeof c.defaultSystemPrompt === 'string' ? c.defaultSystemPrompt : ''));
             setVoiceLang(c.refAudioLang === 'en' ? 'en' : 'zh');
@@ -1141,7 +1141,7 @@ window.__ModuleLoader__.load({
         if (status.connected) void startMic();
         if (video) void startCamera();
         if (!status.connected && !video) {
-          setLocalError('请先开始视频通话，再重试麦克风授权');
+          setLocalError('请先开始通话，再重试麦克风授权');
         }
       };
       const openAudioSocket = async (gen) => {
@@ -1447,7 +1447,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ofish-empty-icon' }, iconChat(20)),
         h('div', { className: 'ofish-empty-title' }, '准备就绪，开始对话吧'),
         h('div', { className: 'ofish-empty-desc' },
-          '点击下方“开始视频通话”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'),
+          '点击下方“' + (video ? '开始视频通话' : '开始语音通话') + '”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'),
         h('div', { className: 'ofish-empty-pills' },
           h('span', { className: 'ofish-pill' }, '语言 · ' + langLabel),
           h('span', { className: 'ofish-pill' }, video ? '视频模式' : '语音模式'),
@@ -1623,7 +1623,7 @@ window.__ModuleLoader__.load({
         },
           starting ? h('span', { className: 'ofish-spinner' })
             : (connected ? iconStop(15) : iconVideo(16)),
-          connected ? '结束通话' : '开始视频通话',
+          connected ? '结束通话' : (video ? '开始视频通话' : '开始语音通话'),
         ),
       ) : null;
 

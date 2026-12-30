@@ -9,8 +9,8 @@
         refAudioLang: 'zh'
         # Name of the DSH credential that stores the API key (never a plaintext key here).
         apiKeyRef: 'MINICPM_O_API_KEY'
-        # Camera on by default (omni input mode when on, audio mode when off).
-        video: true
+        # Camera off by default; switch it on in the call bar or settings for omni input mode.
+        video: false
         # Optional: local WAV path (16kHz mono PCM16) sent as session.init.tts_prompt_audio.
         # Leave empty to use the built-in voice only. Supported by the hosted endpoint is unverified.
         voiceRef: ''
