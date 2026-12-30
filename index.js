@@ -136,6 +136,14 @@ export function apply(ctx, config = {}) {
   const effectiveSystemPrompt = () => (prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt);
   /** tts_prompt_audio 的上线形状：audioRef（semantic-v5 协议的 audioRefSchema）或 raw（裸 base64，兼容旧端点）。 */
   const ttsPromptShape = config.ttsPromptShape === 'raw' ? 'raw' : 'audioRef';
+  /**
+   * 单轮朗读 token 上限（session.init.max_spoken_tokens，官方握手文档默认 24（FC）/ 20（no-FC），
+   * 默认值太小会截断长句，例如要求 omni 逐字念一段 150 字的中文只出 24 字）。
+   * 可用 config.maxSpokenTokens 覆盖；上限 4096 防止误配置。
+   */
+  const maxSpokenTokens = Number.isFinite(config.maxSpokenTokens) && config.maxSpokenTokens > 0
+    ? Math.min(4096, Math.floor(config.maxSpokenTokens))
+    : 256;
   /** 本次连接发出的参考音频 sha256（hex），用于和 session.created 回执对账；'' = 未发参考音频。 */
   let voiceExpectedSha = '';
 
@@ -576,6 +584,8 @@ export function apply(ctx, config = {}) {
       mode: 'full_duplex',
       fc_duplex: opts.tools === true,
       generate_audio: true,
+      // 顶部字段（不是 config 里）：单轮朗读 token 上限；官方默认 24（FC）/ 20（no-FC）。
+      max_spoken_tokens: maxSpokenTokens,
       system: {
         segments,
         tools: opts.tools === true ? [DELEGATE_TASK_TOOL] : [],

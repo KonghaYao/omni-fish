@@ -31,7 +31,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - `apiKeyRef`：DSH 凭据名，默认 `MINICPM_O_API_KEY`（不存明文）。
 - `video`：是否默认开摄像头，默认 `false`（可在通话栏的摄像头开关打开）。
 - `voiceRef`：可选参考音频 WAV 路径（16kHz 单声道 PCM16），留空 = 默认音色；`ttsPromptShape` 可选 `audioRef`（默认）|`raw`。
-- 可选：`systemPrompt`、`quality`（`'sd' | 'hd'`）、`tools`、`decodingPolicy`、`init`。
+- 可选：`systemPrompt`、`quality`（`'sd' | 'hd'`）、`tools`、`decodingPolicy`、`maxSpokenTokens`（默认 256）、`ttsPromptShape`、`init`。
 
 ## 限制
 

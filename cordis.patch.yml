@@ -18,4 +18,4 @@
         # Leave empty to use the built-in voice (refAudioLang zh/en).
         voiceRef: ''
         # Other optional fields (see README): systemPrompt, quality ('sd' | 'hd'), tools,
-        # decodingPolicy, ttsPromptShape ('audioRef' | 'raw'), init
+        # decodingPolicy, maxSpokenTokens (default 256), ttsPromptShape ('audioRef' | 'raw'), init

@@ -21,7 +21,7 @@
 
 **上行**
 
-- `session.init`：`protocol_version: '5'`、`input_mode: 'audio' | 'omni'`、`mode: 'full_duplex'`、`fc_duplex`、`generate_audio: true`、`system: { segments: [{ kind: 'text', text: <系统提示词> }, { kind: 'text', text: <历史上下文> }], tools: [delegate_task] }`、`config: { decoding_policy }`；可选 `tts_prompt_audio`（`audioRef`：`{ source: 'base64', format: 'wav', data: <整个 WAV 的 base64> }`；`config.ttsPromptShape: 'raw'` 可回退裸 base64）。
+- `session.init`：`protocol_version: '5'`、`input_mode: 'audio' | 'omni'`、`mode: 'full_duplex'`、`fc_duplex`、`generate_audio: true`、`max_spoken_tokens: 256`（`config.maxSpokenTokens`，官方默认 24/20）、`system: { segments: [{ kind: 'text', text: <系统提示词> }, { kind: 'text', text: <历史上下文> }], tools: [delegate_task] }`、`config: { decoding_policy }`；可选 `tts_prompt_audio`（`audioRef`：`{ source: 'base64', format: 'wav', data: <整个 WAV 的 base64> }`；`config.ttsPromptShape: 'raw'` 可回退裸 base64）。
 - `input.append`：`audio_base64`（16kHz PCM16，经 `pcm16Base64ToFloat32Base64` 或用协议要求的格式）、`sample_rate: 16000`、可选 `video_frames: [<one JPEG base64>]`。
 - `input.tool_result`：`{ tool_call_id, content }`。
 - `input.standalone_event`：`{ content, event_id }`（fc_duplex 会话下的文字输入 / 异步结果推送）。
