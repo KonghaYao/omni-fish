@@ -175,6 +175,12 @@ export function apply(ctx, config = {}) {
     return out;
   };
 
+  // 独立执行（subagent）路径的委派消息标记：startActivation 的 prompt 与 sendMessage 的 content
+  // 由 DSH 固定写成 source.kind='user'，这里只能在文本前加可见来源标记（主任务由 bridge 的
+  // userMessage 设置 source.kind='omni' + 文本标记）。标记只加在发出去的副本上，任务
+  // 数据/amendments/去重比较仍用原始 message。
+  const omniStandaloneText = (entry, message) => `【omni 委派 · 独立执行 ${entry.id}】\n${message}`;
+
   const dedupeAmendments = (task, amendments) => {
     const seen = new Set();
     const base = normalizeMessage(task);
@@ -589,7 +595,7 @@ export function apply(ctx, config = {}) {
         const mainAgent = bridge.pickMainAgent(activeSessionId);
         if (!mainAgent) throw new Error('没有可用的主 agent（主窗口会话未开启）');
         ensureMainWatch(mainAgent);
-        bridge.steerNow(mainAgent, message);
+        bridge.steerNow(mainAgent, message, { taskId: entry.id, mode: 'main' });
 
         client?.sendToolResult(ev.toolCallId, `已插入主任务执行 [task_id: ${entry.id}]，完成后会告知结果`);
         scheduleHistoryWrite();
@@ -623,7 +629,7 @@ export function apply(ctx, config = {}) {
         const run = await subagents.startActivation({
           provider: pickSubagentProvider(subagents),
           label: message.replace(/\s+/g, ' ').slice(0, 40),
-          prompt: [{ type: 'text', text: message }],
+          prompt: [{ type: 'text', text: omniStandaloneText(entry, message) }],
           parent: mainAgent,
           signal: controller.signal,
           delivery: 'caller',
@@ -645,7 +651,7 @@ export function apply(ctx, config = {}) {
         const waiter = bridge.watchTurn(childAgent, { onProgress });
         const controller = entry.controller || new AbortController();
         entry.controller = controller;
-        await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: message }], { signal: controller.signal });
+        await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: omniStandaloneText(entry, message) }], { signal: controller.signal });
         waiter.watchIdle();
         const text = await waiter.done;
         resultText = text === '' ? '(subagent 未返回文本)' : text;
