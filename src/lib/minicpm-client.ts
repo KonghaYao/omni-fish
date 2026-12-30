@@ -10,10 +10,12 @@
 const INPUT_SAMPLE_RATE = 16000;
 
 /** 载入 ws 模块（WebSocket + WebSocketServer）：先试本地解析，再回退 DSH 安装目录里的 ws。 */
-export async function loadWsModule() {
+export async function loadWsModule(): Promise<any> {
   try {
     return await import('ws');
-  } catch { /* 继续回退 */ }
+  } catch {
+    /* 继续回退 */
+  }
   const { createRequire } = await import('node:module');
   const { join } = await import('node:path');
   const anchor = join(process.env.DSH_INSTALL_DIR ?? process.cwd(), 'package.json');
@@ -21,18 +23,19 @@ export async function loadWsModule() {
 }
 
 /** 载入 WebSocket 实现（缺失时回退 global WebSocket）。 */
-export async function loadWs() {
+export async function loadWs(): Promise<any> {
   try {
     const mod = await loadWsModule();
     return mod.WebSocket ?? mod.default ?? mod;
-  } catch { /* 继续回退 */ }
+  } catch {
+    /* 继续回退 */
+  }
   if (typeof globalThis.WebSocket === 'function') return globalThis.WebSocket;
   throw new Error('omni-fish: 找不到 WebSocket 实现（请在插件依赖里安装 ws）');
 }
 
-
 /** PCM16 LE base64 → float32 LE base64（semantic-v5 上行音频格式）。 */
-export function pcm16Base64ToFloat32Base64(pcm16Base64) {
+export function pcm16Base64ToFloat32Base64(pcm16Base64: string): string {
   const pcm = Buffer.from(pcm16Base64, 'base64');
   const n = Math.floor(pcm.length / 2);
   const f32 = new Float32Array(n);
@@ -41,7 +44,7 @@ export function pcm16Base64ToFloat32Base64(pcm16Base64) {
 }
 
 /** float32 LE base64 → PCM16 LE base64（下行语音；browser 按 PCM16 播放）。 */
-export function float32Base64ToPcm16Base64(f32Base64) {
+export function float32Base64ToPcm16Base64(f32Base64: string): string {
   const buf = Buffer.from(f32Base64, 'base64');
   const n = Math.floor(buf.length / 4);
   const out = Buffer.alloc(n * 2);
@@ -55,7 +58,7 @@ export function float32Base64ToPcm16Base64(f32Base64) {
 }
 
 /** 从 spoken.delta / think.delta 的 steps 数组或 delta/text 字段取文本。 */
-function extractText(frame) {
+function extractText(frame: any): string {
   if (Array.isArray(frame.steps)) {
     return frame.steps
       .filter((s) => s && s.kind === 'text')
@@ -68,7 +71,26 @@ function extractText(frame) {
 }
 
 export class MiniCpmClient {
-  constructor({ url, headers, protocols, onEvent, onSession, WebSocketImpl }) {
+  url: string;
+  headers: Record<string, string>;
+  protocols: string[];
+  onEvent: (ev: any) => void;
+  onSession: (ev: any) => void;
+  WebSocketImpl: any;
+  ws: any;
+  created: boolean;
+  inputId: number;
+  standaloneSeq: number;
+  fcDuplex: boolean;
+  outbox: any[];
+  inputQueue: any[];
+  pendingId: string;
+  pendingStartedIndex: number | undefined;
+  startedInputIds: Map<number, string>;
+  acked: boolean;
+  ackTimer: any;
+
+  constructor({ url, headers, protocols, onEvent, onSession, WebSocketImpl }: any = {}) {
     this.url = url;
     this.headers = headers ?? {};
     this.protocols = protocols ?? ['map.realtime'];
@@ -90,32 +112,44 @@ export class MiniCpmClient {
   }
 
   /** one-in-flight 流控：等 response.unit.committed 才发下一个 unit。 */
-  enqueueInput(frame) {
-    if (!this.fcDuplex) { this.send(frame); return; }
-    if (this.pendingId === '') { this.sendPending(frame); return; }
+  enqueueInput(frame: any) {
+    if (!this.fcDuplex) {
+      this.send(frame);
+      return;
+    }
+    if (this.pendingId === '') {
+      this.sendPending(frame);
+      return;
+    }
     this.inputQueue.push(frame);
     const max = this.acked ? 2 : 30;
     while (this.inputQueue.length > max) this.inputQueue.shift();
   }
 
-  sendPending(frame) {
+  sendPending(frame: any) {
     this.pendingId = frame.input?.input_id ?? '';
     this.pendingStartedIndex = undefined;
     this.send(frame);
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
-    this.ackTimer = setTimeout(() => { this.ackTimer = null; this.releasePending(); }, 15000);
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = null;
+      this.releasePending();
+    }, 15000);
     if (typeof this.ackTimer.unref === 'function') this.ackTimer.unref();
   }
 
   releasePending() {
-    if (this.ackTimer !== null) { clearTimeout(this.ackTimer); this.ackTimer = null; }
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
     this.pendingId = '';
     this.pendingStartedIndex = undefined;
     const next = this.inputQueue.shift();
     if (next !== undefined) this.sendPending(next);
   }
 
-  async connect(init) {
+  async connect(init: any): Promise<any> {
     const Impl = this.WebSocketImpl ?? (await loadWs());
     return new Promise((resolve, reject) => {
       // ws 包支持 (url, protocols, { headers })；global WebSocket 不支持 headers，回退为两参。
@@ -136,7 +170,7 @@ export class MiniCpmClient {
           this.send({ type: 'session.init', payload: init });
         }
         this.onSession({ type: 'open' });
-        resolve();
+        resolve(undefined);
       });
       on('error', () => {
         reject(new Error(`MiniCPM-o WebSocket 连接失败：${this.url}`));
@@ -154,7 +188,7 @@ export class MiniCpmClient {
   }
 
   /** input.append：PCM16 16kHz base64 音频块（可选 force_listen / video_frames 透传）。 */
-  appendAudio(pcm16Base64, opts = {}) {
+  appendAudio(pcm16Base64: string, opts: any = {}) {
     const frame = {
       type: 'input.append',
       input: {
@@ -164,17 +198,20 @@ export class MiniCpmClient {
         ...opts,
       },
     };
-    if (!this.created) { this.outbox.push(frame); return; }
+    if (!this.created) {
+      this.outbox.push(frame);
+      return;
+    }
     this.enqueueInput(frame);
   }
 
   /** 回填工具结果（delegate_task 的 DSH 结果）。content 直接是字符串。 */
-  sendToolResult(toolCallId, content) {
+  sendToolResult(toolCallId: string, content: string) {
     this.send({ type: 'input.tool_result', tool_call_id: toolCallId, content });
   }
 
   /** 键入文字直达模型（仅 fc_duplex=true 会话）。 */
-  sendStandalone(text) {
+  sendStandalone(text: string) {
     if (!this.fcDuplex) return;
     this.standaloneSeq += 1;
     this.send({ type: 'input.standalone_event', content: text, event_id: `typed-${this.standaloneSeq}` });
@@ -182,15 +219,23 @@ export class MiniCpmClient {
 
   close() {
     if (this.ws !== null) {
-      try { this.send({ type: 'session.close' }); } catch { /* 忽略 */ }
+      try {
+        this.send({ type: 'session.close' });
+      } catch {
+        /* 忽略 */
+      }
       this.ws.close();
       this.ws = null;
     }
   }
 
-  handle(data) {
+  handle(data: any) {
     let frame;
-    try { frame = JSON.parse(typeof data === 'string' ? data : String(data)); } catch { return; }
+    try {
+      frame = JSON.parse(typeof data === 'string' ? data : String(data));
+    } catch {
+      return;
+    }
     if (frame === null || typeof frame !== 'object') return;
     switch (frame.type) {
       case 'session.created':
@@ -227,10 +272,15 @@ export class MiniCpmClient {
         break;
       }
       case 'response.unit.committed': {
-        const ackId = typeof frame.input_id === 'string' && frame.input_id !== ''
-          ? frame.input_id
-          : this.startedInputIds.get(frame.unit_index);
-        if (this.pendingId !== '' && (ackId === this.pendingId || (this.pendingStartedIndex !== undefined && frame.unit_index === this.pendingStartedIndex))) {
+        const ackId =
+          typeof frame.input_id === 'string' && frame.input_id !== ''
+            ? frame.input_id
+            : this.startedInputIds.get(frame.unit_index);
+        if (
+          this.pendingId !== '' &&
+          (ackId === this.pendingId ||
+            (this.pendingStartedIndex !== undefined && frame.unit_index === this.pendingStartedIndex))
+        ) {
           this.acked = true;
           this.releasePending();
         }

@@ -16,32 +16,32 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
-- **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
+- **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript，含 `tool` 角色的 omni 工具调用记录）、**设置**。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
-- **纯 JS，无原生依赖**：只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
+- **无原生依赖**：源码是 TypeScript，构建产物是纯 JS；运行时只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
 
 ## 架构与数据流
 
 ```mermaid
 flowchart LR
-  subgraph Browser["浏览器右侧面板 (client.js)"]
+  subgraph Browser["浏览器右侧面板 (src/client.ts)"]
     Mic["麦克风 PCM16 16k"] --> AudioWS
     Cam["摄像头 1fps JPEG"] --> AudioWS
     Screen["屏幕共享 getDisplayMedia 1fps JPEG"] --> AudioWS
     AudioWS["WebSocket /api/omni-fish/v4/audio"] --> Play["WebAudio 播放 24kHz"]
   end
 
-  AudioWS <-->|音频 / 视频 / 文字 / 工具结果| Host["Host 插件 (index.js)"]
+  AudioWS <-->|音频 / 视频 / 文字 / 工具结果| Host["Host 插件 (src/index.ts)"]
   Host <-->|semantic-v5 WebSocket| Omni["MiniCPM-o 5.5 Realtime API"]
 
   Omni -->|"response.tool_call.done (delegate_task)"| Host
-  Host -->|"主任务: agent.steer / 独立任务: subagents.startActivation"| Bridge["lib/dsh-bridge.js"]
+  Host -->|"主任务: agent.steer / 独立任务: subagents.startActivation"| Bridge["src/lib/dsh-bridge.ts"]
   Bridge --> Agent["DSH 主窗口 agent / subagent"]
   Agent -->|"最终答复"| Host
   Host -->|"input.tool_result / input.standalone_event"| Omni
   Omni -->|"response.spoken.delta (PCM 24k)"| Host
-  Host -->|"transcript + tasks"| Client["client.js 面板"]
+  Host -->|"transcript + tasks"| Client["src/client.ts 面板"]
 
   Host <-->|读写| History[".omni-history.json / .omni-prefs.json"]
   Host -->|"HTTP routes /api/omni-fish/v4/*"| Client
@@ -54,6 +54,7 @@ flowchart LR
 3. omni 认为需要外部执行时调用 `delegate_task`：
    - 主任务（兼容路径）：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
    - 独立任务（兼容路径）：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
+   - 重复调用不拦截，按追加（amendment）投递：旧版按相同 message / 5 秒窗口拦截重复委派的逻辑已删除，每次 `delegate_task` 都会实际投递（主任务再次 `agent.steer`；独立任务再次起 subagent 或在已有 child 上追加）；与任务正文或已有 `amendments` 规范化后完全相同的文本不再重复写入追加列表。
 4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
 5. 长期记忆：会话结束（`/stop`、MiniCPM `closed`）、任务结束时，若「已变旧」的对话攒够 8 条（保留最近 16 条原文不压），后台用 subagent（label `omni-memory-compact`）把「旧 compact + 这批旧对话」**整体重写**成新的 `.omni-memory.json`；节流 60 秒、同一时间只跑一次、180 秒超时，失败保留旧记忆。
 
@@ -75,6 +76,25 @@ flowchart LR
 3. 打开某个会话，在右侧栏的 `+` / guide 菜单中打开 **omni-fish** 面板（标签页会出现在右侧 side app tabs 中）。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
+
+> **构建产物与 `dist/`**：`package.json` 的 `exports` / `main` 指向 `dist/`（Host 入口 `./dist/index.js`，client 入口 `./dist/client.js`），`files` 包含 `dist` 与 `src`。仓库根目录的 `index.js` 只是兼容已经运行的宿主缓存旧入口的薄桥，内容为 `export * from './dist/index.js'`；实际实现只在 `src` 与其编译产物 `dist`。`.omni-*` 状态固定在包根目录，不写入 `dist/`，因此构建清理不会丢历史。发布包自带 `dist/`；从本仓库目录本地安装而 `dist/` 不存在时，先执行 `pnpm install && pnpm build`。
+
+## 开发
+
+源码在 `src/`，`dist/` 是 `tsc` 构建输出（Host 与 client 各用一份 tsconfig）。需要 Node ≥ 20（`package.json` 的 `engines`）与 pnpm（`packageManager` 固定 `pnpm@10.24.0`）。常用脚本：
+
+```bash
+pnpm install          # 安装依赖
+pnpm build            # clean + 编译 Host / client 到 dist/
+pnpm typecheck        # Host + client 类型检查（不产出）
+pnpm lint             # eslint
+pnpm test             # vitest run
+pnpm format           # prettier --write
+pnpm format:check     # prettier --check
+pnpm check            # format:check + lint + typecheck + test + build
+```
+
+其他脚本：`pnpm test:watch`、`pnpm test:coverage`、`pnpm clean`。
 
 ## 配置
 
@@ -104,9 +124,9 @@ flowchart LR
   - 屏幕共享同样需要 Chrome 站点权限（首次点击「屏幕共享」时浏览器会让你选择共享的屏幕/窗口）；Electron 桌面壳通常只放行麦克风。
 - 桌面 App（Electron 壳）通常仅允许麦克风；摄像头可通过「在浏览器中打开（启用摄像头）」在浏览器 Web GUI 中启用。
 
-### 本地持久化文件（都在插件目录，已加入 `.gitignore`）
+### 本地持久化文件（都在包根目录，不写入 `dist/`，已加入 `.gitignore`）
 
-- `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。
+- `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。transcript 角色有 `user` / `assistant` / `task` / `agent` / `tool` / `error`；omni 每次工具调用都会记一条 `tool` 消息（形如 `delegate_task：<message>`），同一轮 omni 语音产生的相邻 `assistant` 分片会在 3 秒窗口内合并为一条。
 - `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef }`。
 - `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文，`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
 - 注入上限：长期记忆作为独立一段注入；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。
@@ -126,11 +146,20 @@ flowchart LR
 
 ```
 omni-fish/
-├─ index.js                 # Host 插件：MiniCPM 客户端、任务、历史、HTTP 路由
-├─ client.js                # 右侧面板（对话 / 消息详情 / 设置）
-├─ lib/
-│  ├─ minicpm-client.js     # semantic-v5 实时协议最小 WebSocket 客户端
-│  └─ dsh-bridge.js         # 进程内 DSH agent 桥（steer / watch / 子 agent）
+├─ index.js                 # 兼容旧宿主入口的薄桥：export * from './dist/index.js'
+├─ src/
+│  ├─ index.ts              # Host 插件：MiniCPM 客户端、任务、历史、HTTP 路由
+│  ├─ client.ts             # 右侧面板（对话 / 消息详情 / 设置）
+│  ├─ globals.d.ts          # client 构建的全局类型声明
+│  └─ lib/
+│     ├─ minicpm-client.ts  # semantic-v5 实时协议最小 WebSocket 客户端
+│     ├─ dsh-bridge.ts      # 进程内 DSH agent 桥（steer / watch / 子 agent）
+│     ├─ memory.ts          # 长期记忆 compact 纯函数（挑选/提示词/注入格式化）
+│     ├─ transcript.ts      # transcript 合并/去重/工具记录纯函数
+│     └─ tools.ts           # 训练版 delegate_task 工具定义（zh / en）
+├─ dist/                    # tsc 构建输出（package.json exports 指向这里）
+├─ test/                    # vitest 测试（*.test.ts）
+├─ tsconfig*.json           # Host / client 的构建与类型检查配置
 ├─ cordis.patch.yml         # bundle patch：单个 host row
 ├─ locale/{en,zh}.json      # 插件管理器显示信息
 ├─ docs/

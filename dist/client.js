@@ -1,0 +1,2845 @@
+"use strict";
+/**
+ * omni-fish — client half：右侧面板（仿 MiniCPM-o 5.5 App）。
+ *
+ * 注册一个「omni-fish」tab（对齐 ui-sidebar-browser 的两阶段模式），
+ * 面板提供：顶部栏 / 对话 tab（CSS orb + 状态 + transcript 空态）/ 底部通话栏 / 设置 tab。
+ * 已接入：麦克风采集（16kHz PCM16 → WS）、摄像头 1fps JPEG（WS）、omni 24kHz 语音播放。
+ *
+ * orb 的 WebGL 玻璃球与极光丝带实现移植自 Wensity UI 的 Siri Orb 组件
+ * （https://ui.wensity.com/live-preview/siri-orb，页面标记 access: pro）。
+ * 按用户要求直接采用该实现；授权/许可请自行确认（需持有 Wensity Pro license）。
+ * 第三方归属说明见仓库 NOTICE / README「致谢 / 参考」。
+ */
+window.__ModuleLoader__.load({
+    id: '@konghaoyao/omni-fish',
+    factory(require) {
+        const React = require('react');
+        const h = React.createElement;
+        const { useState, useEffect, useRef } = React;
+        const ID = '@konghaoyao/omni-fish';
+        const KIND = 'omni-fish';
+        const IS_DESKTOP = typeof window !== 'undefined' && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
+        // ---- 主题 token（带 fallback） ----
+        const C = {
+            bgBase: 'var(--dsw-alias-bg-base,#fff)',
+            bgLayer1: 'var(--dsw-alias-bg-layer-1,#fff)',
+            bgLayer2: 'var(--dsw-alias-bg-layer-2,#f5f6fa)',
+            labelPrimary: 'var(--dsw-alias-label-primary,#1f2329)',
+            labelSecondary: 'var(--dsw-alias-label-secondary,#6b7280)',
+            borderL1: 'var(--dsw-alias-border-l1,rgba(31,35,41,.12))',
+            borderL2: 'var(--dsw-alias-border-l2,rgba(31,35,41,.2))',
+            brand: 'var(--ofish-accent,#2563eb)',
+            error: 'var(--dsw-alias-state-error-primary,#d23f3f)',
+            gradient: 'linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8)',
+        };
+        const ROLE_LABELS = {
+            user: '用户',
+            task: 'omni 委派任务',
+            agent: 'DSH agent 结果',
+            assistant: 'omni 说',
+            tool: 'omni 调用工具',
+            error: '错误',
+        };
+        const ROLE_COLORS = {
+            user: C.labelSecondary,
+            task: C.brand,
+            agent: '#3f6fd8',
+            assistant: C.brand,
+            tool: '#0f766e',
+            error: C.error,
+        };
+        const STATUS_LABELS = {
+            idle: '未连接',
+            connecting: '连接中…',
+            queue: '排队中…',
+            listening: '正在聆听…',
+            'running-agent': 'DSH agent 思考中…',
+        };
+        // ---- 面板局部样式（全部以 ofish- 前缀隔离，不污染宿主） ----
+        const CSS = `
+.ofish-root, .ofish-root * { box-sizing: border-box; }
+.ofish-root {
+  --ofish-accent: #2563eb;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  background: radial-gradient(120% 46% at 50% 0%, rgba(37,99,235,.09) 0%, rgba(37,99,235,0) 70%), var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-size: 13px;
+}
+.ofish-root { position: relative; }
+.ofish-root button, .ofish-root input { font-family: inherit; }
+
+/* ---------- 左下角摄像头预览（仅视频模式） ---------- */
+.ofish-cam-preview {
+  position: absolute; left: 12px; bottom: 12px; width: 132px; aspect-ratio: 4 / 3;
+  border-radius: 12px; overflow: hidden; z-index: 30; pointer-events: none;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: rgba(0,0,0,.55);
+  box-shadow: 0 4px 14px rgba(31,35,41,.22);
+}
+.ofish-cam-preview.is-raised { bottom: 150px; }
+.ofish-cam-video {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  transform: scaleX(-1); background: #000;
+}
+.ofish-cam-label {
+  position: absolute; left: 6px; top: 5px; padding: 1px 5px; border-radius: 5px;
+  font-size: 9px; font-weight: 700; letter-spacing: .4px; line-height: 1.5;
+  color: #fff; background: rgba(0,0,0,.42);
+}
+.ofish-root button:focus-visible { outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 2px; }
+.ofish-scroll { scrollbar-width: thin; scrollbar-color: rgba(37,99,235,.25) transparent; }
+.ofish-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.ofish-scroll::-webkit-scrollbar-track { background: transparent; }
+.ofish-scroll::-webkit-scrollbar-thumb { background: rgba(37,99,235,.22); border-radius: 999px; }
+.ofish-scroll::-webkit-scrollbar-thumb:hover { background: rgba(37,99,235,.36); }
+
+@keyframes ofish-breathe { 0%,100% { transform: scale(1); opacity: .96; } 50% { transform: scale(1.045); opacity: 1; } }
+@keyframes ofish-glow-breathe { 0%,100% { opacity: .66; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes ofish-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes ofish-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes ofish-pulse { 0%,100% { opacity: .55; transform: scale(.86); } 50% { opacity: 1; transform: scale(1.12); } }
+@keyframes ofish-spinner { to { transform: rotate(360deg); } }
+@keyframes ofish-wait-pulse { 0%,100% { transform: scale(.985); opacity: .9; } 50% { transform: scale(1.03); opacity: 1; } }
+@keyframes ofish-think { 0%,100% { transform: scale(1) rotate(0deg); } 33% { transform: scale(1.035) rotate(1.6deg); } 66% { transform: scale(1.02) rotate(-1.6deg); } }
+@keyframes ofish-speak { 0%,100% { transform: scale(1); } 25% { transform: scale(1.055); } 50% { transform: scale(.99); } 75% { transform: scale(1.04); } }
+@keyframes ofish-ripple { 0% { transform: scale(.94); opacity: .55; } 100% { transform: scale(1.52); opacity: 0; } }
+@keyframes ofish-blob-a { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(16%, 12%) scale(1.12); } }
+@keyframes ofish-blob-b { 0%,100% { transform: translate(0,0) scale(1.05); } 50% { transform: translate(-14%, 14%) scale(.92); } }
+@keyframes ofish-blob-c { 0%,100% { transform: translate(0,0) scale(.96); } 50% { transform: translate(10%, -12%) scale(1.14); } }
+@keyframes ofish-ribbon-a { 0%,100% { transform: translateX(-4%) scaleX(1) scaleY(1); } 50% { transform: translateX(5%) scaleX(1.05) scaleY(1.08); } }
+@keyframes ofish-ribbon-b { 0%,100% { transform: translateX(4%) scaleX(1) scaleY(1); } 50% { transform: translateX(-5%) scaleX(1.04) scaleY(.94); } }
+@keyframes ofish-ribbon-c { 0%,100% { transform: translateX(-3%) scale(1); } 50% { transform: translateX(4%) scale(1.06); } }
+@keyframes ofish-glow-think { 0%,100% { opacity: .82; transform: scale(.98); } 50% { opacity: 1; transform: scale(1.1); } }
+@keyframes ofish-glow-speak { 0%,100% { opacity: .85; transform: scale(1); } 50% { opacity: 1; transform: scale(1.14); } }
+
+/* ---------- 顶部栏 ---------- */
+.ofish-header {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 9px;
+  padding: 10px 12px 9px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+}
+.ofish-header-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ofish-title-wrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.ofish-title {
+  font-size: 15px; font-weight: 680; letter-spacing: -.1px; line-height: 1.25;
+  color: var(--dsw-alias-label-primary,#1f2329);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ofish-subtitle {
+  font-size: 10.5px; line-height: 1.3;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ofish-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ofish-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 7px; border-radius: 999px;
+  background: rgba(37,99,235,.08);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+}
+.ofish-badge-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(37,99,235,.55); }
+.ofish-lang-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 8px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11.5px; font-weight: 500; line-height: 1.35; white-space: nowrap; cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.ofish-lang-btn:hover { border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2)); color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-tabs {
+  display: flex; align-items: center; gap: 3px; padding: 3px;
+  border-radius: 13px;
+  background: rgba(37,99,235,.08);
+  border: 1px solid rgba(37,99,235,.10);
+}
+.ofish-tab {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px 10px; border: none; border-radius: 10px;
+  background: transparent; color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 12.5px; font-weight: 500; line-height: 1.35; white-space: nowrap; cursor: pointer;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.ofish-tab:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-tab.is-active {
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(31,35,41,.14), 0 0 0 1px rgba(37,99,235,.08);
+}
+
+/* ---------- CSS orb ---------- */
+.ofish-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ofish-chat--center { overflow-y: auto; }
+/* 整组（orb + 最新回复）在可用高度内垂直居中；内容超高时 auto margin 归零、可正常从顶部滚动 */
+.ofish-chat-group {
+  margin: auto 0; width: 100%; display: flex; flex-direction: column; align-items: center;
+  flex-shrink: 0; gap: 4px;
+}
+.ofish-chat--center .ofish-latest-reply { flex: 0 0 auto; overflow: visible; }
+.ofish-orb-area {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: clamp(16px, 4vh, 34px) 16px 10px; flex-shrink: 0;
+}
+.ofish-orb-wrap {
+  position: relative;
+  width: clamp(136px, 38%, 188px);
+  aspect-ratio: 1 / 1; flex-shrink: 0;
+  transition: filter .5s ease;
+}
+.ofish-orb-wrap.is-clickable { cursor: pointer; transition: filter .25s ease; user-select: none; }
+.ofish-orb-wrap.is-clickable:hover { filter: drop-shadow(0 10px 26px rgba(37,99,235,.26)) brightness(1.03); }
+.ofish-orb-wrap.is-clickable:active { filter: brightness(.97); }
+.ofish-orb-wrap:focus-visible { outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 6px; border-radius: 50%; }
+.ofish-orb {
+  position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 1;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  isolation: isolate;
+  transform-origin: center;
+  will-change: transform;
+  filter: grayscale(0) brightness(1);
+  transition: filter .45s ease;
+  /* 球体与丝带由 WebGL shader（或回退的 Canvas2D）绘制；CSS 只负责圆形裁切与未连接时的灰度 */
+}
+.ofish-orb-wrap[data-state="idle"] .ofish-orb {
+  filter: grayscale(1) brightness(.97);
+}
+/* Canvas/WebGL 画面层（整个球体由 JS 绘制） */
+.ofish-orb-canvas-host {
+  position: absolute; inset: 0; z-index: 2; border-radius: 50%; overflow: hidden;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  pointer-events: none;
+}
+.ofish-orb-canvas {
+  position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; display: block;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+/* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
+.ofish-orb-blob {
+  position: absolute; border-radius: 50%; pointer-events: none; z-index: 2;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  filter: blur(4px); mix-blend-mode: multiply;
+  opacity: var(--aurora-opacity, .9);
+  will-change: transform; rotate: var(--ribbon-rotate, 0deg);
+  transition: opacity .5s ease;
+}
+.ofish-orb-blob.is-1 {
+  width: 128%; height: 26%; left: -14%; top: 28%; --ribbon-rotate: -9deg;
+  background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 26%, var(--aur-c,#a15cff) 52%, var(--aur-d,#58c8ff) 78%, var(--aur-a,#ff4aa5));
+  animation: ofish-ribbon-a 9s ease-in-out infinite;
+}
+.ofish-orb-blob.is-2 {
+  width: 84%; height: 18%; right: -14%; top: 50%; --ribbon-rotate: 5deg;
+  background: linear-gradient(90deg, var(--aur-e,#4a8bff), var(--aur-d,#58c8ff) 46%, var(--aur-c,#a15cff));
+  animation: ofish-ribbon-b 11s ease-in-out infinite;
+}
+.ofish-orb-blob.is-3 {
+  width: 60%; height: 14%; left: 4%; top: 54%; --ribbon-rotate: -4deg;
+  background: linear-gradient(90deg, var(--aur-f,#ffb84d), var(--aur-g,#ffe28a) 52%, var(--aur-f,#ffb84d));
+  animation: ofish-ribbon-c 12s ease-in-out infinite;
+}
+.ofish-orb-blob.is-4 {
+  width: 42%; height: 11%; left: 12%; top: 26%; --ribbon-rotate: 8deg;
+  background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 55%, var(--aur-c,#a15cff));
+  animation: ofish-ribbon-b 10s ease-in-out infinite reverse;
+}
+.ofish-orb-wave {
+  position: absolute; inset: -6%; border-radius: 50%; z-index: 0;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  background: linear-gradient(125deg, rgba(255,255,255,0) 32%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 68%);
+  filter: blur(14px); mix-blend-mode: normal; opacity: .6;
+  animation: ofish-spin 36s linear infinite reverse;
+}
+
+/* 云雾层：多层径向云团 + 漂移/旋转/形变；状态驱动速度与颜色 */
+.ofish-orb-mist {
+  position: absolute; inset: -16%; border-radius: 50%; pointer-events: none;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  z-index: 3; mix-blend-mode: multiply;
+  filter: blur(18px);
+  opacity: var(--mist-opacity, .5);
+  transition: opacity .5s ease;
+  will-change: transform, opacity;
+}
+.ofish-orb-mist.is-1 {
+  background:
+    radial-gradient(ellipse 46% 30% at 30% 34%, var(--mist-c1, rgba(190,205,255,.55)), transparent 72%),
+    radial-gradient(ellipse 40% 26% at 68% 62%, var(--mist-c2, rgba(150,175,255,.45)), transparent 70%);
+  animation: ofish-mist-a var(--mist-a, 20s) ease-in-out infinite;
+}
+.ofish-orb-mist.is-2 {
+  background:
+    radial-gradient(ellipse 42% 28% at 62% 30%, var(--mist-c3, rgba(180,160,255,.45)), transparent 70%),
+    radial-gradient(ellipse 36% 24% at 34% 68%, var(--mist-c1, rgba(190,205,255,.5)), transparent 72%);
+  animation: ofish-mist-b var(--mist-b, 24s) ease-in-out infinite;
+}
+.ofish-orb-mist.is-3 {
+  background:
+    radial-gradient(ellipse 50% 30% at 50% 50%, var(--mist-c2, rgba(150,175,255,.4)), transparent 70%),
+    radial-gradient(ellipse 34% 24% at 76% 78%, var(--mist-c3, rgba(180,160,255,.4)), transparent 72%);
+  animation: ofish-mist-c var(--mist-c, 28s) ease-in-out infinite;
+}
+@keyframes ofish-mist-a {
+  0%,100% { transform: translate(0,0) scale(1) rotate(0deg); opacity: .82; }
+  33% { transform: translate(9%, 7%) scale(1.14) rotate(22deg); opacity: 1; }
+  66% { transform: translate(-7%, 9%) scale(.95) rotate(-16deg); opacity: .7; }
+}
+@keyframes ofish-mist-b {
+  0%,100% { transform: translate(0,0) scale(1.04) rotate(0deg); opacity: .78; }
+  50% { transform: translate(-11%, -7%) scale(1.18) rotate(-28deg); opacity: 1; }
+}
+@keyframes ofish-mist-c {
+  0%,100% { transform: translate(0,0) scale(.96) rotate(0deg); opacity: .75; }
+  50% { transform: translate(7%, -10%) scale(1.16) rotate(24deg); opacity: 1; }
+}
+/* 状态速度/颜色：idle 最慢冷色、listening 中速青蓝、speaking 最快暖色、thinking 紫快、connecting/queue 偏慢 */
+.ofish-orb-wrap[data-state="idle"] {
+  --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
+  --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
+  --aur-a: #ff4fa8; --aur-b: #ff86d6; --aur-c: #a15cff; --aur-d: #4fc8ff; --aur-e: #4f8bff; --aur-f: #ffb84d; --aur-g: #ffe58a;
+  --aurora-opacity: .96;
+}
+.ofish-orb-wrap[data-state="listening"] {
+  --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
+  --mist-c1: rgba(120,230,255,.58); --mist-c2: rgba(80,190,255,.48); --mist-c3: rgba(130,245,215,.46);
+  --aur-a: #3fc9ff; --aur-b: #63b6ff; --aur-c: #6e8dff; --aur-d: #6ff0e0; --aur-e: #4f7dff; --aur-f: #7fe0ff; --aur-g: #c2f4ff;
+  --aurora-opacity: .92;
+}
+.ofish-orb-wrap[data-state="speaking"] {
+  --mist-a: 4s; --mist-b: 4.6s; --mist-c: 5.2s; --mist-opacity: .85;
+  --mist-c1: rgba(255,150,210,.68); --mist-c2: rgba(255,185,135,.55); --mist-c3: rgba(220,130,255,.55);
+  --aur-a: #ff3d9a; --aur-b: #ff7cc8; --aur-c: #ff8f5a; --aur-d: #ffd35a; --aur-e: #ff6b4a; --aur-f: #ffb84d; --aur-g: #ffe88a;
+  --aurora-opacity: 1;
+}
+.ofish-orb-wrap[data-state="thinking"] {
+  --mist-a: 6s; --mist-b: 7s; --mist-c: 8s; --mist-opacity: .72;
+  --mist-c1: rgba(200,150,255,.6); --mist-c2: rgba(150,120,255,.55); --mist-c3: rgba(190,160,255,.5);
+  --aur-a: #b26bff; --aur-b: #e070ff; --aur-c: #7c6cff; --aur-d: #6bc8ff; --aur-e: #4f8bff; --aur-f: #d29bff; --aur-g: #f0c6ff;
+  --aurora-opacity: .95;
+}
+.ofish-orb-wrap[data-state="connecting"], .ofish-orb-wrap[data-state="queue"] {
+  --mist-a: 15s; --mist-b: 18s; --mist-c: 20s; --mist-opacity: .5;
+  --aur-a: #d3bfff; --aur-b: #e2cfff; --aur-c: #b7b7ff; --aur-d: #cfd9ff; --aur-e: #c2ccff; --aur-f: #e8d9e8; --aur-g: #f2e9f2;
+  --aurora-opacity: .75;
+}
+
+.ofish-status {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11.5px; font-weight: 500; line-height: 1.4;
+  box-shadow: 0 1px 2px rgba(31,35,41,.04);
+}
+.ofish-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  flex-shrink: 0;
+}
+.ofish-dot.is-live {
+  background: linear-gradient(135deg,#3b82f6,#1d4ed8);
+  box-shadow: 0 0 0 3px rgba(37,99,235,.14);
+  animation: ofish-pulse 1.6s ease-in-out infinite;
+}
+
+/* ---------- 空态 ---------- */
+.ofish-empty {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center;
+  gap: 10px; padding: 4px 24px 28px;
+}
+.ofish-empty-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 42px; height: 42px; border-radius: 14px;
+  color: var(--ofish-accent,#2563eb);
+  background: linear-gradient(135deg, rgba(59,130,246,.16), rgba(29,78,216,.10));
+  border: 1px solid rgba(37,99,235,.16);
+  box-shadow: 0 6px 16px rgba(37,99,235,.10);
+}
+.ofish-empty-title {
+  font-size: 13.5px; font-weight: 650; letter-spacing: -.1px;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-empty-desc {
+  max-width: 280px; font-size: 12px; line-height: 1.7;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-empty-pills {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 6px; margin-top: 2px;
+}
+.ofish-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10.5px; line-height: 1.4; white-space: nowrap;
+}
+
+/* ---------- transcript ---------- */
+.ofish-list {
+  flex: 1; min-height: 0; width: 100%; overflow-y: auto;
+  padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.ofish-msg {
+  padding: 10px 12px; border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  display: flex; flex-direction: column; gap: 4px;
+  box-shadow: 0 1px 2px rgba(31,35,41,.03);
+}
+.ofish-msg--assistant {
+  background: linear-gradient(135deg, rgba(37,99,235,.12), rgba(29,78,216,.05)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(37,99,235,.20);
+}
+.ofish-msg--task {
+  background: linear-gradient(135deg, rgba(37,99,235,.08), rgba(37,99,235,.02)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(37,99,235,.20);
+}
+.ofish-msg--user {
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-msg--agent {
+  background: linear-gradient(135deg, rgba(63,111,216,.10), rgba(63,111,216,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(63,111,216,.20);
+}
+.ofish-msg--tool {
+  background: linear-gradient(135deg, rgba(15,118,110,.10), rgba(15,118,110,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(15,118,110,.22);
+}
+.ofish-msg--error {
+  background: linear-gradient(135deg, rgba(210,63,63,.10), rgba(210,63,63,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(210,63,63,.24);
+}
+.ofish-msg-role {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; font-weight: 650; letter-spacing: .2px; line-height: 1.4;
+}
+.ofish-msg-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.ofish-msg-text {
+  font-size: 12.5px; line-height: 1.55; white-space: pre-wrap;
+  word-break: break-word; color: var(--dsw-alias-label-primary,#1f2329);
+}
+
+/* ---------- 最新回复（对话 tab，纯文本，无卡片，整体居中） ---------- */
+.ofish-latest-reply {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 8px 14px 16px; display: flex; flex-direction: column; gap: 4px;
+  align-items: center; text-align: center;
+}
+.ofish-latest-reply-role {
+  font-size: 10.5px; font-weight: 650; letter-spacing: .2px; line-height: 1.4;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  text-align: center;
+}
+.ofish-latest-reply-text {
+  font-size: 13px; line-height: 1.6; white-space: pre-wrap;
+  word-break: break-word; color: var(--dsw-alias-label-primary,#1f2329);
+  text-align: center; max-width: 88%; margin: 0 auto;
+}
+
+/* ---------- 任务列表 ---------- */
+.ofish-tasks {
+  flex-shrink: 0; max-height: 28%; overflow-y: auto;
+  margin: 0 12px 6px; padding: 8px 10px; border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-tasks-title {
+  font-size: 11px; font-weight: 650; color: var(--dsw-alias-label-secondary,#6b7280);
+  margin-bottom: 6px;
+}
+.ofish-tasks-list { display: flex; flex-direction: column; gap: 6px; }
+.ofish-task { display: flex; flex-direction: column; gap: 2px; }
+.ofish-task-head { display: flex; align-items: flex-start; gap: 6px; }
+.ofish-task-dot {
+  width: 6px; height: 6px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
+  background: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-task-kind {
+  flex-shrink: 0; font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 6px;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  background: var(--dsw-alias-border-l1,rgba(31,35,41,.08));
+}
+.ofish-task.is-running .ofish-task-dot { background: var(--ofish-accent,#2563eb); }
+.ofish-task.is-done .ofish-task-dot { background: var(--dsw-alias-state-success-primary,#2f9e44); }
+.ofish-task.is-error .ofish-task-dot { background: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task-title {
+  flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.45;
+  color: var(--dsw-alias-label-primary,#1f2329); word-break: break-word;
+}
+.ofish-task-state {
+  flex-shrink: 0; font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap;
+}
+.ofish-task-progress {
+  font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 12px;
+}
+
+/* ---------- 底部通话栏 ---------- */
+.ofish-bottom {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 3px 8px 4px;
+  border-top: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  box-shadow: 0 -6px 20px rgba(31,35,41,.04);
+}
+.ofish-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 2px 6px;
+  padding: 1px 6px; border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+}
+.ofish-ctrl {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap;
+}
+.ofish-ctrl-label { display: inline-flex; align-items: center; gap: 3px; }
+.ofish-switch {
+  position: relative; width: 30px; height: 16px; padding: 0;
+  border: none; border-radius: 999px; cursor: pointer; flex-shrink: 0;
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  transition: background .18s ease, box-shadow .18s ease;
+}
+.ofish-switch.is-on {
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  box-shadow: 0 1px 4px rgba(37,99,235,.26);
+}
+.ofish-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(0,0,0,.24);
+  transition: transform .18s ease;
+}
+.ofish-switch.is-on .ofish-switch-thumb { transform: translateX(14px); }
+
+.ofish-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+  flex-shrink: 0;
+}
+.ofish-seg-btn {
+  padding: 5px 14px; border-radius: 9px; border: none;
+  background: transparent; color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 12px; font-weight: 500; line-height: 1.35; white-space: nowrap;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.ofish-seg-btn:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-seg-btn.is-active {
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  color: #fff; font-weight: 600;
+  box-shadow: 0 3px 10px rgba(37,99,235,.24);
+}
+.ofish-seg--compact { padding: 1px; border-radius: 8px; }
+.ofish-seg--compact .ofish-seg-btn { padding: 1px 6px; font-size: 10px; border-radius: 6px; }
+
+.ofish-cta {
+  width: 100%; min-height: 28px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 12px; border: none; border-radius: 999px;
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 48%, #1d4ed8 100%);
+  color: #fff; font-size: 12px; font-weight: 650; letter-spacing: .2px; line-height: 1.2;
+  cursor: pointer;
+  box-shadow: 0 5px 14px rgba(37,99,235,.26), inset 0 1px 0 rgba(255,255,255,.28);
+  transition: transform .16s ease, box-shadow .16s ease, opacity .16s ease;
+}
+.ofish-cta:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgba(37,99,235,.30), inset 0 1px 0 rgba(255,255,255,.3);
+}
+.ofish-cta:active { transform: translateY(0) scale(.995); }
+.ofish-cta:disabled {
+  opacity: .62; cursor: default; transform: none;
+  box-shadow: 0 3px 10px rgba(37,99,235,.20);
+}
+.ofish-spinner {
+  width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+  border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+  animation: ofish-spinner .8s linear infinite;
+}
+.ofish-error {
+  display: flex; align-items: flex-start; gap: 7px;
+  padding: 8px 10px; border-radius: 12px;
+  border: 1px solid rgba(210,63,63,.26);
+  background: rgba(210,63,63,.08);
+  color: var(--dsw-alias-state-error-primary,#d23f3f);
+  font-size: 11.5px; line-height: 1.45; word-break: break-word;
+}
+.ofish-error svg { margin-top: 1px; }
+
+/* ---------- 设置 tab ---------- */
+.ofish-settings {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 14px 14px 22px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.ofish-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 12px 13px; border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  box-shadow: 0 1px 2px rgba(31,35,41,.03);
+}
+.ofish-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ofish-card-title {
+  font-size: 12.5px; font-weight: 650; letter-spacing: .1px;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-card-extra {
+  font-size: 11px; color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-card-body { display: flex; flex-direction: column; gap: 9px; }
+.ofish-field { display: flex; flex-direction: column; gap: 5px; }
+.ofish-field-label {
+  font-size: 11px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-input {
+  width: 100%; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-size: 12.5px; line-height: 1.4; outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.ofish-input::placeholder { color: var(--dsw-alias-label-secondary,#6b7280); opacity: .72; }
+.ofish-input:focus {
+  border-color: var(--ofish-accent,#2563eb);
+  box-shadow: 0 0 0 3px rgba(37,99,235,.16);
+}
+.ofish-input--readonly {
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.ofish-input--readonly:focus {
+  border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  box-shadow: none;
+}
+.ofish-inline { display: flex; align-items: center; gap: 8px; }
+.ofish-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 9px 13px; border-radius: 10px; border: none;
+  font-size: 12px; font-weight: 600; line-height: 1.35; white-space: nowrap; flex-shrink: 0;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease, opacity .15s ease, background .15s ease;
+}
+.ofish-btn--primary {
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(37,99,235,.24);
+}
+.ofish-btn--primary:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(37,99,235,.30); }
+.ofish-btn--primary:disabled {
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  color: #fff; opacity: .75; cursor: default; transform: none; box-shadow: none;
+}
+.ofish-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ofish-row-label {
+  font-size: 12px; font-weight: 500;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-divider {
+  height: 1px; margin: 1px 0;
+  background: var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+}
+.ofish-tag {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(37,99,235,.08);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10.5px; font-weight: 500; line-height: 1.4;
+}
+.ofish-tag.is-ok {
+  background: rgba(37,99,235,.12);
+  color: var(--ofish-accent,#2563eb);
+}
+.ofish-inline-msg { font-size: 11px; line-height: 1.45; }
+.ofish-inline-msg.is-ok { color: var(--ofish-accent,#2563eb); }
+.ofish-inline-msg.is-err { color: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-help {
+  font-size: 11px; line-height: 1.55;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-adv { margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--dsw-alias-border-l1,rgba(31,35,41,.12)); }
+.ofish-adv-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 2px 0; background: none; border: none; cursor: pointer;
+  font-size: 11.5px; font-weight: 650; text-align: left;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-adv-toggle:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-adv-chevron { display: inline-block; font-size: 10px; line-height: 1; transition: transform .18s ease; }
+.ofish-adv-toggle[aria-expanded="true"] .ofish-adv-chevron { transform: rotate(90deg); }
+.ofish-adv-panel { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ofish-footnote {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 4px; font-size: 11px; line-height: 1.5;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ofish-orb-wrap, .ofish-orb, .ofish-orb::before, .ofish-orb-wave, .ofish-orb-blob, .ofish-orb-mist,
+  .ofish-orb-ripple, .ofish-orb-glow, .ofish-orb-ring,
+  .ofish-dot.is-live, .ofish-spinner {
+    animation: none !important;
+  }
+  .ofish-orb-ripple { display: none; }
+  .ofish-cta, .ofish-btn--primary { transition: none; }
+}
+`;
+        // ---- 内联 SVG 图标 ----
+        function svg(size, children) {
+            return h('svg', {
+                width: size,
+                height: size,
+                viewBox: '0 0 24 24',
+                fill: 'none',
+                stroke: 'currentColor',
+                strokeWidth: 1.8,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+                style: { display: 'block', flexShrink: 0 },
+            }, children);
+        }
+        const iconChevron = (size) => svg(size || 11, h('path', { d: 'M6 9l6 6 6-6' }));
+        const iconVideo = (size) => svg(size || 15, h(React.Fragment, null, h('path', { d: 'M15 10l4.55-2.27A1 1 0 0 1 21 8.66v6.68a1 1 0 0 1-1.45.93L15 14' }), h('rect', { x: 3, y: 6, width: 12, height: 12, rx: 2 })));
+        const iconStop = (size) => svg(size || 15, h('rect', {
+            x: 6,
+            y: 6,
+            width: 12,
+            height: 12,
+            rx: 2.5,
+            fill: 'currentColor',
+            stroke: 'none',
+        }));
+        const iconGlobe = (size) => svg(size || 13, h(React.Fragment, null, h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z' })));
+        const iconChat = (size) => svg(size || 20, h(React.Fragment, null, h('path', { d: 'M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z' }), h('circle', { cx: 8, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }), h('circle', { cx: 12, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }), h('circle', { cx: 16, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' })));
+        const iconAlert = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }), h('path', { d: 'M12 9v4M12 17h.01' })));
+        const iconCamera = (size) => svg(size || 13, h(React.Fragment, null, h('path', { d: 'M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z' }), h('circle', { cx: 12, cy: 13, r: 3.2 })));
+        const iconScreen = (size) => svg(size || 13, h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }), h('path', { d: 'M8 20h8M12 16v4' })));
+        const iconLock = (size) => svg(size || 12, h(React.Fragment, null, h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' })));
+        // ---- orb 内部极光丝带：Canvas 2D 绘制（液态丝带，接近参考图的白色玻璃球） ----
+        const ORB_PALETTES = {
+            idle: {
+                speed: 0.55,
+                amp: 1,
+                upper: ['#ff0080', '#ff1fae', '#8a1cff', '#1e45ff', '#00a6ff', '#4fe6ff'],
+                lower: ['#ffe46f', '#ffb23f', '#ff8a2f'],
+                streak: ['#2f45ff', '#00b4ff'],
+            },
+            listening: {
+                speed: 1.15,
+                amp: 1.15,
+                upper: ['#1f8dff', '#2fb6ff', '#20d6ff', '#4f7dff', '#6fe6ff', '#b8f4ff'],
+                lower: ['#d8f6ff', '#7fe0ff', '#4fc8ff'],
+                streak: ['#3f7dff', '#2fd6ff'],
+            },
+            speaking: {
+                speed: 2.2,
+                amp: 1.4,
+                upper: ['#ff1787', '#ff2fbb', '#ff5c9a', '#ff8a3f', '#ffd35a', '#ffe88a'],
+                lower: ['#ffe46f', '#ffb23f', '#ff7a2f'],
+                streak: ['#ff7a5a', '#ffd35a'],
+            },
+            thinking: {
+                speed: 1.6,
+                amp: 1.2,
+                upper: ['#b03cff', '#c04cff', '#7c5cff', '#3f6cff', '#4fc8ff', '#9fe6ff'],
+                lower: ['#e6c6ff', '#d29bff', '#b06bff'],
+                streak: ['#7c6cff', '#4fc8ff'],
+            },
+            connecting: {
+                speed: 0.8,
+                amp: 0.95,
+                upper: ['#c79cff', '#d6a8ff', '#a9a0ff', '#8fa8ff', '#9fd0ff', '#cfefff'],
+                lower: ['#f0e2c8', '#e8c9b8', '#d9b8c8'],
+                streak: ['#a9a0ff', '#9fc8ff'],
+            },
+            queue: {
+                speed: 0.8,
+                amp: 0.95,
+                upper: ['#c79cff', '#d6a8ff', '#a9a0ff', '#8fa8ff', '#9fd0ff', '#cfefff'],
+                lower: ['#f0e2c8', '#e8c9b8', '#d9b8c8'],
+                streak: ['#a9a0ff', '#9fc8ff'],
+            },
+        };
+        function orbLinear(ctx, x0, x1, colors) {
+            const gradient = ctx.createLinearGradient(x0, 0, x1, 0);
+            const last = Math.max(1, colors.length - 1);
+            for (let i = 0; i < colors.length; i++) {
+                gradient.addColorStop(colors.length === 1 ? 0 : i / last, colors[i]);
+            }
+            return gradient;
+        }
+        function drawOrbCanvas(canvas, ctx, timeSec, state) {
+            const palette = ORB_PALETTES[state] || ORB_PALETTES.idle;
+            const w = canvas.width;
+            const h = canvas.height;
+            if (w === 0 || h === 0)
+                return;
+            const t = timeSec * (palette.speed || 1);
+            const amp = palette.amp || 1;
+            const wob = Math.sin(t * 1.1) * 0.012 * amp;
+            const wob2 = Math.cos(t * 0.9) * 0.009 * amp;
+            const cx = w / 2;
+            const cy = h / 2;
+            const radius = w / 2;
+            ctx.clearRect(0, 0, w, h);
+            // ---------- 白色玻璃球体（整球用 canvas 绘制：底色/暗部/高光/反光/银边） ----------
+            const base = ctx.createRadialGradient(cx - 0.16 * w, cy - 0.2 * h, 0.02 * w, cx, cy, radius * 1.02);
+            base.addColorStop(0, '#ffffff');
+            base.addColorStop(0.42, '#fdfdff');
+            base.addColorStop(0.7, '#f4f5fa');
+            base.addColorStop(0.88, '#dfe2ec');
+            base.addColorStop(1, '#bfc4d1');
+            ctx.fillStyle = base;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.clip();
+            const shade = ctx.createLinearGradient(0.18 * w, 0.08 * h, 0.92 * w, 1.0 * h);
+            shade.addColorStop(0, 'rgba(255,255,255,0)');
+            shade.addColorStop(0.55, 'rgba(130,142,170,0)');
+            shade.addColorStop(0.76, 'rgba(110,122,150,.28)');
+            shade.addColorStop(1, 'rgba(70,84,116,.58)');
+            ctx.fillStyle = shade;
+            ctx.fillRect(0, 0, w, h);
+            const highlight = ctx.createRadialGradient(0.34 * w, 0.2 * h, 0.01 * w, 0.36 * w, 0.22 * h, 0.5 * w);
+            highlight.addColorStop(0, 'rgba(255,255,255,1)');
+            highlight.addColorStop(0.42, 'rgba(255,255,255,.62)');
+            highlight.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = highlight;
+            ctx.fillRect(0, 0, w, h);
+            const reflection = ctx.createRadialGradient(0.62 * w, 0.9 * h, 0.01 * w, 0.62 * w, 0.9 * h, 0.34 * w);
+            reflection.addColorStop(0, 'rgba(255,255,255,.72)');
+            reflection.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = reflection;
+            ctx.fillRect(0, 0, w, h);
+            ctx.restore();
+            // ---------- 极光丝带（球内圆形裁切） ----------
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.clip();
+            // 下方 黄→橙 丝带
+            const yb = 0.585 + wob2;
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.008 + 'px)';
+            ctx.fillStyle = orbLinear(ctx, 0.08 * w, 0.74 * w, palette.lower);
+            ctx.beginPath();
+            ctx.moveTo(0.1 * w, yb * h);
+            ctx.bezierCurveTo(0.28 * w, (yb - 0.085) * h, 0.5 * w, (yb - 0.075) * h, 0.68 * w, (yb - 0.02) * h);
+            ctx.bezierCurveTo(0.52 * w, (yb + 0.07) * h, 0.32 * w, (yb + 0.078) * h, 0.1 * w, yb * h);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+            // 右侧 蓝/青 副带
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.009 + 'px)';
+            ctx.fillStyle = orbLinear(ctx, 0.36 * w, 0.97 * w, palette.streak);
+            ctx.beginPath();
+            ctx.moveTo(0.34 * w, (0.455 + wob) * h);
+            ctx.bezierCurveTo(0.52 * w, (0.4 + wob) * h, 0.78 * w, (0.4 + wob) * h, 0.96 * w, (0.46 + wob) * h);
+            ctx.bezierCurveTo(0.78 * w, (0.55 + wob) * h, 0.54 * w, (0.56 + wob) * h, 0.34 * w, (0.455 + wob) * h);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+            // 右下 蓝色小光斑（取自参考图右侧的蓝色团）
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.012 + 'px)';
+            const blob = ctx.createRadialGradient(0.63 * w, 0.62 * h, 0.01 * w, 0.63 * w, 0.62 * h, 0.15 * w);
+            blob.addColorStop(0, 'rgba(40,110,255,.8)');
+            blob.addColorStop(0.55, 'rgba(60,160,255,.45)');
+            blob.addColorStop(1, 'rgba(60,160,255,0)');
+            ctx.fillStyle = blob;
+            ctx.beginPath();
+            ctx.ellipse(0.63 * w, 0.62 * h, 0.17 * w, 0.1 * w, -0.25, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            // 上方 洋红→粉→紫→蓝→青 透镜形主带
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.006 + 'px)';
+            ctx.fillStyle = orbLinear(ctx, 0.02 * w, 0.98 * w, palette.upper);
+            ctx.beginPath();
+            ctx.moveTo(0.04 * w, (0.45 + wob) * h);
+            ctx.bezierCurveTo(0.22 * w, (0.16 + wob) * h, 0.58 * w, (0.15 + wob) * h, 0.9 * w, (0.4 + wob) * h);
+            ctx.bezierCurveTo(0.6 * w, (0.55 + wob) * h, 0.3 * w, (0.58 + wob) * h, 0.04 * w, (0.45 + wob) * h);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+            // 右端 橙→黄→青 副弧
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.006 + 'px)';
+            const rightArc = ctx.createLinearGradient(0.72 * w, 0, 0.98 * w, 0);
+            rightArc.addColorStop(0, 'rgba(255,138,47,.9)');
+            rightArc.addColorStop(0.6, 'rgba(255,196,80,.9)');
+            rightArc.addColorStop(1, 'rgba(120,220,255,.85)');
+            ctx.fillStyle = rightArc;
+            ctx.beginPath();
+            ctx.moveTo(0.72 * w, (0.455 + wob) * h);
+            ctx.bezierCurveTo(0.8 * w, (0.4 + wob) * h, 0.9 * w, (0.42 + wob) * h, 0.97 * w, (0.48 + wob) * h);
+            ctx.bezierCurveTo(0.9 * w, (0.54 + wob) * h, 0.8 * w, (0.53 + wob) * h, 0.72 * w, (0.455 + wob) * h);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+            // 中间白色高光带
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.004 + 'px)';
+            ctx.strokeStyle = 'rgba(255,255,255,.94)';
+            ctx.lineWidth = w * 0.034;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(0.07 * w, (0.49 + wob) * h);
+            ctx.bezierCurveTo(0.28 * w, (0.43 + wob) * h, 0.56 * w, (0.47 + wob) * h, 0.8 * w, (0.45 + wob) * h);
+            ctx.stroke();
+            ctx.restore();
+            // 右端白色小高光
+            ctx.save();
+            ctx.filter = 'blur(' + w * 0.01 + 'px)';
+            ctx.fillStyle = 'rgba(255,255,255,.7)';
+            ctx.beginPath();
+            ctx.ellipse(0.8 * w, (0.445 + wob) * h, 0.06 * w, 0.022 * w, -0.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            // 玻璃反光叠加（不完全盖住丝带）
+            ctx.save();
+            const sheen = ctx.createRadialGradient(0.3 * w, 0.18 * h, 0.01 * w, 0.32 * w, 0.2 * h, 0.42 * w);
+            sheen.addColorStop(0, 'rgba(255,255,255,.66)');
+            sheen.addColorStop(0.5, 'rgba(255,255,255,.18)');
+            sheen.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = sheen;
+            ctx.fillRect(0, 0, w, h);
+            ctx.restore();
+            ctx.restore();
+            // ---------- 银灰边缘 ----------
+            ctx.save();
+            const rimWidth = Math.max(1.2, w * 0.015);
+            const rim = ctx.createLinearGradient(0.12 * w, 0.08 * h, 0.88 * w, 0.95 * h);
+            rim.addColorStop(0, 'rgba(255,255,255,.95)');
+            rim.addColorStop(0.4, 'rgba(198,206,222,.75)');
+            rim.addColorStop(0.75, 'rgba(140,152,176,.62)');
+            rim.addColorStop(1, 'rgba(96,110,140,.7)');
+            ctx.strokeStyle = rim;
+            ctx.lineWidth = rimWidth;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius - rimWidth * 0.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+        }
+        // ---- orb 渲染器：移植 Wensity UI 的 Siri Orb WebGL 实现 ----
+        // 来源：Wensity UI — Siri Orb (https://ui.wensity.com/live-preview/siri-orb)。
+        // 该组件在页面上标记为 access: pro；此处按用户要求直接移植其 shader 与初始化逻辑。
+        // 许可与授权由使用者自行确认（需持有 Wensity Pro license 后再使用/分发）。
+        // 适配点仅限：尺寸改为跟随 .ofish-orb 容器、状态映射为 speed/intensity/hue/length、
+        // WebGL 不可用或上下文恢复失败时回退到本插件原有的 Canvas2D orb。
+        const ORB_PROPS = {
+            idle: { speed: 0.55, intensity: 0.98, hue: 0, length: 0.92 },
+            listening: { speed: 1.15, intensity: 1.02, hue: -75, length: 0.95 },
+            speaking: { speed: 1.8, intensity: 1.25, hue: 35, length: 1.0 },
+            thinking: { speed: 1.5, intensity: 1.08, hue: 110, length: 0.95 },
+            connecting: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
+            queue: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
+        };
+        const ORB_GL_VERT = `
+attribute vec2 a_pos;
+void main() {
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`;
+        // 以下片元 shader 原样取自 Wensity Siri Orb 组件（仅将 PAD 常量替换为字面量 1.040）。
+        const ORB_GL_FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform float u_intensity;
+uniform float u_hue;
+uniform float u_span;
+/** 0 = smoked glass on a dark page, 1 = clear glass on a light one. */
+uniform float u_light;
+
+const float PAD = 1.040;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.6;
+  for (int i = 0; i < 3; i++) {
+    v += a * noise(p);
+    p *= 2.0;
+    a *= 0.5;
+  }
+  return v;
+}
+
+/** Unit-height gaussian — the shape of one spectral lobe. */
+float lobe(float x, float w) {
+  float t = x / w;
+  return exp(-t * t);
+}
+
+/**
+ * Spectrum carried along the upper sheet: a cool white tip, a short blowout at
+ * the crest, then gold → amber → orange → ember.
+ *
+ * White is deliberately confined to a narrow stretch around the crest. Let it
+ * run long and the whole sheet turns pastel — the saturated stops are what
+ * carry the character.
+ */
+vec3 warmRamp(float s) {
+  vec3 c = vec3(0.72, 0.80, 1.00);
+  c = mix(c, vec3(1.00, 1.00, 1.00), smoothstep(0.02, 0.12, s));
+  c = mix(c, vec3(1.00, 0.92, 0.45), smoothstep(0.28, 0.44, s));
+  c = mix(c, vec3(1.00, 0.72, 0.10), smoothstep(0.44, 0.62, s));
+  c = mix(c, vec3(1.00, 0.40, 0.03), smoothstep(0.62, 0.80, s));
+  c = mix(c, vec3(0.92, 0.12, 0.02), smoothstep(0.80, 0.97, s));
+  return c;
+}
+
+/**
+ * Middle strand: magenta at the left, running through violet and cyan out to
+ * emerald. Routing the hue the "short way" round — magenta → blue → cyan →
+ * green — keeps every stop saturated; interpolating magenta straight to green
+ * would pass through grey.
+ */
+vec3 midRamp(float s) {
+  vec3 c = vec3(1.00, 0.95, 0.98);
+  c = mix(c, vec3(1.00, 0.14, 0.72), smoothstep(0.02, 0.14, s));
+  c = mix(c, vec3(0.52, 0.18, 1.00), smoothstep(0.22, 0.42, s));
+  c = mix(c, vec3(0.10, 0.62, 1.00), smoothstep(0.42, 0.62, s));
+  c = mix(c, vec3(0.20, 0.98, 0.45), smoothstep(0.62, 0.82, s));
+  c = mix(c, vec3(0.65, 1.00, 0.35), smoothstep(0.82, 0.98, s));
+  return c;
+}
+
+/**
+ * Bottom strand: red at the left, deepening through crimson and violet into
+ * the cobalt mass that dominates the right half.
+ */
+vec3 coolRamp(float s) {
+  vec3 c = vec3(1.00, 0.70, 0.80);
+  c = mix(c, vec3(1.00, 0.10, 0.14), smoothstep(0.02, 0.18, s));
+  c = mix(c, vec3(0.80, 0.06, 0.42), smoothstep(0.28, 0.44, s));
+  c = mix(c, vec3(0.32, 0.12, 1.00), smoothstep(0.38, 0.56, s));
+  c = mix(c, vec3(0.04, 0.34, 1.00), smoothstep(0.56, 0.78, s));
+  c = mix(c, vec3(0.02, 0.62, 1.00), smoothstep(0.78, 0.98, s));
+  return c;
+}
+
+/**
+ * Push chroma back after the tone-map knee. Compressing three channels toward
+ * 1.0 desaturates by construction, so saturated input lands grey without this.
+ * Neutrals are unaffected, so the white pinches stay white.
+ */
+vec3 revive(vec3 c, float k) {
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return max(mix(vec3(l), c, k), 0.0);
+}
+
+float maxc(vec3 c) {
+  return max(c.r, max(c.g, c.b));
+}
+
+/** Rodrigues rotation about the RGB grey axis. */
+vec3 hueRotate(vec3 c, float a) {
+  vec3 k = vec3(0.57735027);
+  float cs = cos(a);
+  float sn = sin(a);
+  return c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs);
+}
+
+void main() {
+  // |p| == 1 at the sphere rim; the canvas reaches a hair past that for AA.
+  vec2 p = (gl_FragCoord.xy / u_resolution.xy * 2.0 - 1.0) * PAD;
+  float r = length(p);
+  float t = u_time;
+
+  float inside = smoothstep(1.0, 0.988, r);
+  float rc = min(r, 1.0);
+  float z = sqrt(max(0.0, 1.0 - rc * rc));
+
+  // Refraction through solid glass: the interior image compresses toward the
+  // rim, so sample progressively farther out as the surface turns away. The
+  // squared falloff keeps the middle undistorted and bends only the edges.
+  vec2 q = p * (1.0 + 0.55 * pow(1.0 - z, 2.0));
+
+  // The whole ribbon tips slowly rather than staying pinned to the horizon.
+  float ang = 0.16 * sin(t * 0.29) + 0.07 * sin(t * 0.71 + 2.0);
+  mat2 tip = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
+  q = tip * q;
+
+  // Longitude has to come off the *unrefracted* position. Refraction pushes
+  // |q.x| past 1 well before the silhouette, so feeding q.x to asin flatlines
+  // it across a whole annulus — every pixel out there resolves to the same
+  // longitude and the ribbon smears into hard radial streaks. |p| <= 1 inside
+  // the sphere, so pr.x is always a valid sine. The 0.985 caps the derivative
+  // at the very edge, where asin would otherwise compress the ramp to
+  // sub-pixel frequencies and alias.
+  vec2 pr = tip * p;
+  float lon = asin(clamp(pr.x * 0.985, -1.0, 1.0)) / 1.5707963;
+
+  // A slow global sway, so the strands are never pinned to the horizon.
+  float sway = 0.055 * sin(lon * 1.7 + t * 0.55)
+             + (fbm(vec2(lon * 1.4 + t * 0.19, t * 0.13)) - 0.5) * 0.055;
+  float d = q.y - sway;
+
+  // Translucent strands crossing inside a lens-shaped envelope.
+  //
+  // The important bit: each sheet carries its spectrum *along* its length, not
+  // across it, and each has a hard bright leading edge. A spectrum stacked
+  // across the band gives a flat rainbow stripe; running it lengthways with a
+  // crisp edge is what makes them read as folded sheets of light.
+  // Longitude, not flat screen x. Measuring along the sphere's surface is what
+  // makes the strands wrap the glass and bunch toward the rim the way a band
+  // painted on a ball does — and it is what lets the lens grow past the
+  // silhouette instead of running off the side of a flat disc.
+  float u = clamp(lon / max(u_span, 0.05), -1.0, 1.0);
+  float taper = pow(max(0.0, 1.0 - u * u), 0.45);
+  float s = u * 0.5 + 0.5; // 0 → 1 along the lens, drives all three ramps
+
+  // A band on a sphere foreshortens as the surface turns away, so tighten the
+  // strands toward the rim rather than letting them stay full height.
+  float fore = mix(1.0, 0.62, 1.0 - z);
+
+  // Motion. A single travelling sine slides the whole form as one rigid shape;
+  // three incommensurate waves make the crossings migrate along the lens
+  // instead, so it never repeats and never reads as a loop.
+  float wA = sin(u * 2.10 + t * 0.44);
+  float wB = sin(u * 1.55 - t * 0.31 + 2.1);
+  float wC = sin(u * 2.70 + t * 0.57 + 4.3);
+
+  // The lens breathes — separation and thickness swell and settle on their own
+  // slow cycles, so it looks alive rather than scrolling. The swing is kept
+  // shallow on purpose: let separation fall below strand thickness and all
+  // three collapse into one pale smear.
+  float breathe = 0.90 + 0.10 * sin(t * 0.23);
+  float amp = 0.250 * taper * breathe * fore;
+  float h = (0.150 * taper + 0.018) * (0.94 + 0.09 * sin(t * 0.31 + 1.2)) * fore;
+
+  // Hues drift slowly along the ribbon on top of the geometry.
+  float sD = clamp(s + 0.06 * sin(t * 0.19), 0.0, 1.0);
+
+  // Three strands, not two. Read top to bottom the reference stacks white /
+  // magenta / red at the left tip and orange / emerald / blue at the right —
+  // that middle strand is the only thing that can put green in the lens, and
+  // without it the whole form is missing a third of its color.
+  //
+  // The outer two mirror the same primary wave so they genuinely cross, but
+  // each carries a different secondary so they never move in lockstep.
+  float dW = d - amp * (1.00 * wA + 0.24 * wB);
+  float dM = d + amp * 0.22 * wC;
+  float dC = d + amp * (1.00 * wA + 0.22 * wC);
+
+  // The blue strand carries the mass, the warm one is a thin crisp crest, and
+  // the middle stays narrow — widen the middle and it swamps the pinch where
+  // all three coincide and the lens washes out pastel.
+  float hW = h * 0.80;
+  float hM = h * 0.85;
+  float hC = h * 1.25;
+
+  float bodyW = lobe(dW, hW);
+  float edgeW = lobe(dW - hW * 0.70, hW * 0.26);
+  float bodyM = lobe(dM, hM);
+  float edgeM = lobe(dM - hM * 0.62, hM * 0.30);
+  float bodyC = lobe(dC, hC);
+  float edgeC = lobe(dC - hC * 0.70, hC * 0.28);
+
+  // Bloom: a far wider, dimmer copy of each strand. Light inside glass
+  // scatters, so without this the strands read as hard-edged decals pasted on
+  // the shell rather than something luminous suspended in it.
+  float glowW = lobe(dW, hW * 2.2);
+  float glowM = lobe(dM, hM * 2.2);
+  float glowC = lobe(dC, hC * 2.2);
+
+  float caustic = 0.80 + 0.40 * fbm(vec2(q.x * 2.3 - t * 0.31, 3.7));
+  vec3 spectrum =
+      warmRamp(sD) * (bodyW * 0.95 + edgeW * 1.45)
+    + midRamp(sD)  * (bodyM * 0.60 + edgeM * 0.95)
+    + coolRamp(sD) * (bodyC * 1.00 + edgeC * 1.25);
+  spectrum *= caustic * 1.60 * pow(taper, 0.35);
+  spectrum = hueRotate(spectrum * u_intensity, u_hue);
+
+  // Filmic knee, then chroma restored. Lower exposure keeps the blowout to the
+  // crossings only; the revive pass puts back the saturation the knee costs.
+  vec3 ribbon = revive(1.0 - exp(-max(spectrum, 0.0) * 0.85), 1.45);
+
+  // Bloom is added *after* the knee, never through it. Fed into the tone map
+  // it would push the cores to saturation and flatten every color; layered on
+  // top it stays a halo and the strands keep their edges.
+  vec3 halo =
+      warmRamp(sD) * glowW * 0.12
+    + midRamp(sD)  * glowM * 0.07
+    + coolRamp(sD) * glowC * 0.12;
+  halo += vec3(0.30, 0.34, 0.55) * lobe(d, 0.34) * 0.035;
+  ribbon += hueRotate(halo * pow(taper, 0.35) * u_intensity, u_hue);
+
+  // ── glass shell ──────────────────────────────────────────────────────────
+  // Shaded off a real sphere normal rather than painted rims: the tight
+  // Blinn glint plus a fresnel-weighted environment is what separates polished
+  // glass from a matte ball with a gradient on it.
+  vec3 n = vec3(p.x, p.y, z);
+  vec2 nd = p / max(r, 1e-4);
+  // Tight exponent on purpose: a broad fresnel wash turns the shell into a
+  // grey donut. The rim should be dark, with the arcs doing the lighting.
+  float fres = pow(1.0 - z, 6.5);
+  // The light-mode shell wants the opposite: a broad, soft thickening toward
+  // the rim. On white, a tight rim reads as a drawn outline rather than glass,
+  // and the gradient across the whole ball is what gives it volume.
+  float fresL = pow(1.0 - z, 2.4);
+
+  // A glass ball reflects the dark above it and gathers light in its belly, so
+  // the crown stays near-black while the lower hemisphere lifts to silver.
+  // Having this the right way up is most of what sells it as a sphere of glass
+  // rather than a flat disc with a rim on it.
+  vec3 env = mix(
+    vec3(0.010, 0.012, 0.018),
+    vec3(0.26, 0.29, 0.38),
+    smoothstep(0.45, -0.95, n.y)
+  );
+
+  // Crisp specular arcs riding just inside the rim. This is the single
+  // strongest "this is glass" cue and the one a soft blob highlight never
+  // delivers — the reflection of a studio strip has edges.
+  // Both the radial band and the angular masks stay narrow — widen either and
+  // the whole circumference lights up as a grey bubble outline.
+  float shell = lobe(r - 0.945, 0.022);
+  float arcTop = smoothstep(0.62, 1.0, dot(nd, normalize(vec2(-0.42, 0.91))));
+  float arcLow = smoothstep(0.70, 1.0, dot(nd, normalize(vec2(0.22, -0.97))));
+  float arcs = shell * (arcTop * arcTop + 0.45 * arcLow * arcLow);
+
+  // Barely-there outline so the silhouette reads against pure black without
+  // drawing a ring.
+  float outline = lobe(r - 0.990, 0.010);
+
+  // Light that made it through the glass and pools along the lower rim — the
+  // give-away that the sphere is filled rather than hollow.
+  float pool = smoothstep(0.78, 1.0, r) * smoothstep(0.15, -0.95, n.y);
+
+  // Broad silver lift through the whole lower hemisphere, not just its rim.
+  float belly = smoothstep(0.10, -0.95, n.y) * smoothstep(1.04, 0.35, r);
+
+  // Light that passed through the strands and pooled in the glass beneath
+  // them, carrying their color down with it.
+  vec3 transmit = (warmRamp(s) + midRamp(s) + coolRamp(s)) * 0.3333;
+  float seep = smoothstep(-0.02, -0.70, d) * smoothstep(1.02, 0.40, r) * taper;
+
+  vec3 bodyDark =
+      vec3(0.010, 0.011, 0.017)
+    + env * fres * 0.30
+    + vec3(0.15, 0.17, 0.23) * belly * 0.55
+    + transmit * seep * 0.13
+    + vec3(0.26, 0.30, 0.40) * pool * 0.18
+    + vec3(0.96, 0.97, 1.00) * arcs * 1.15
+    + vec3(0.34, 0.38, 0.50) * outline * 0.14;
+
+  // Clear glass in a bright room. The same geometry drives it, but the terms
+  // mostly *subtract*: on a near-white body, shading is what describes the
+  // sphere, and the one thing still added is the studio glint.
+  vec3 bodyLight =
+      vec3(0.965, 0.970, 0.985)
+    - vec3(0.30, 0.29, 0.26) * fresL * 0.62
+    - vec3(0.10, 0.11, 0.14) * (1.0 - belly) * 0.16
+    + transmit * seep * 0.22
+    - vec3(0.16, 0.17, 0.22) * pool * 0.22
+    + vec3(1.00, 1.00, 1.00) * arcs * 0.60
+    - vec3(0.30, 0.32, 0.40) * outline * 0.30;
+
+  // The ribbon is light trapped inside the glass, so it never crosses the
+  // silhouette — it dims as it approaches the rim instead of spilling past it.
+  // Above length 1 the taper never reaches zero, so without this the strands
+  // arrive at the silhouette still bright and get hard-clipped by the mask —
+  // which reads as a glitch. Fade them into the rim instead, tight enough that
+  // shorter lengths keep their full reach.
+  float contain = inside * smoothstep(1.0, 0.90, r)
+                * mix(0.35, 1.0, smoothstep(1.0, 0.74, r));
+
+  // Light mode composites rather than adds. Coverage comes from the ribbon's
+  // own brightness and the colour is renormalised to full value first, so the
+  // dim bloom lays down a faint saturated wash instead of a grey film — the
+  // same thing adding it would do on black, just the other way up.
+  float cover = clamp(maxc(ribbon), 0.0, 1.0);
+  vec3 tint = ribbon / max(cover, 1e-3);
+
+  vec3 shaded = mix(
+    bodyDark + ribbon * contain,
+    mix(bodyLight, tint, cover * contain),
+    u_light
+  );
+
+  gl_FragColor = vec4(shaded * inside, inside);
+}
+`;
+        function startOrbWebGL(canvas, host, stateRef, onFail) {
+            const glOptions = { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true };
+            let gl = null;
+            try {
+                gl = canvas.getContext('webgl', glOptions) || canvas.getContext('experimental-webgl', glOptions);
+            }
+            catch {
+                gl = null;
+            }
+            if (!gl || gl.isContextLost())
+                return null;
+            const compile = (type, source) => {
+                const shader = gl.createShader(type);
+                if (!shader)
+                    return null;
+                gl.shaderSource(shader, source);
+                gl.compileShader(shader);
+                if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                    gl.deleteShader(shader);
+                    return null;
+                }
+                return shader;
+            };
+            const quad = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+            let program = null;
+            let buffer = null;
+            let u = null;
+            const applyState = () => {
+                if (!program || !buffer)
+                    return;
+                gl.useProgram(program);
+                gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+                gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+                const aPos = gl.getAttribLocation(program, 'a_pos');
+                gl.enableVertexAttribArray(aPos);
+                gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+                gl.disable(gl.DEPTH_TEST);
+                gl.disable(gl.CULL_FACE);
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                gl.clearColor(0, 0, 0, 0);
+            };
+            const initGL = () => {
+                const vs = compile(gl.VERTEX_SHADER, ORB_GL_VERT);
+                const fs = compile(gl.FRAGMENT_SHADER, ORB_GL_FRAG);
+                if (!vs || !fs) {
+                    if (vs)
+                        gl.deleteShader(vs);
+                    if (fs)
+                        gl.deleteShader(fs);
+                    return false;
+                }
+                const prog = gl.createProgram();
+                if (!prog) {
+                    gl.deleteShader(vs);
+                    gl.deleteShader(fs);
+                    return false;
+                }
+                gl.attachShader(prog, vs);
+                gl.attachShader(prog, fs);
+                gl.linkProgram(prog);
+                gl.deleteShader(vs);
+                gl.deleteShader(fs);
+                if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+                    gl.deleteProgram(prog);
+                    return false;
+                }
+                const buf = gl.createBuffer();
+                if (!buf) {
+                    gl.deleteProgram(prog);
+                    return false;
+                }
+                program = prog;
+                buffer = buf;
+                u = {
+                    uResolution: gl.getUniformLocation(program, 'u_resolution'),
+                    uTime: gl.getUniformLocation(program, 'u_time'),
+                    uIntensity: gl.getUniformLocation(program, 'u_intensity'),
+                    uHue: gl.getUniformLocation(program, 'u_hue'),
+                    uSpan: gl.getUniformLocation(program, 'u_span'),
+                    uLight: gl.getUniformLocation(program, 'u_light'),
+                };
+                applyState();
+                return true;
+            };
+            let isDark = document.documentElement.classList.contains('dark');
+            const themeObserver = new MutationObserver(() => {
+                isDark = document.documentElement.classList.contains('dark');
+            });
+            themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            let size = 0;
+            const measure = () => {
+                const next = Math.max(1, Math.round(host.clientWidth || host.getBoundingClientRect().width || 1));
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                const display = Math.max(1, Math.round(next * 1.04));
+                const pixels = Math.max(1, Math.round(next * dpr));
+                if (canvas.style.width !== display + 'px') {
+                    canvas.style.width = display + 'px';
+                    canvas.style.height = display + 'px';
+                }
+                if (canvas.width !== pixels || canvas.height !== pixels) {
+                    canvas.width = pixels;
+                    canvas.height = pixels;
+                }
+                const changed = next !== size;
+                size = next;
+                if (changed)
+                    applyState();
+                gl.viewport(0, 0, pixels, pixels);
+            };
+            measure();
+            if (!initGL())
+                return null;
+            let raf = 0;
+            let running = false;
+            let disposed = false;
+            let lost = false;
+            let phase = 0;
+            let lastNow = 0;
+            // 平滑控制量：状态切换不瞬跳；speaking 时 speak 从 0 平滑爬到 1（离开后回落）
+            const stateOf = () => stateRef.current || 'idle';
+            const targetOf = (state) => ORB_PROPS[state] || ORB_PROPS.idle;
+            let speak = 0;
+            const current = Object.assign({}, targetOf(stateOf()));
+            const orbEl = host.parentElement || host;
+            let appliedScale = 1;
+            const applyScale = (value) => {
+                if (Math.abs(value - appliedScale) < 0.0005)
+                    return;
+                appliedScale = value;
+                orbEl.style.transform = 'scale(' + value.toFixed(4) + ')';
+            };
+            const draw = (timeSec, intensity, hueDeg, length, scale) => {
+                if (disposed || lost || !program || gl.isContextLost())
+                    return;
+                gl.useProgram(program);
+                gl.uniform2f(u.uResolution, canvas.width, canvas.width);
+                gl.uniform1f(u.uIntensity, Math.max(0, intensity));
+                gl.uniform1f(u.uHue, (hueDeg * Math.PI) / 180);
+                gl.uniform1f(u.uSpan, Math.max(0.05, length));
+                gl.uniform1f(u.uLight, isDark ? 0 : 1);
+                gl.uniform1f(u.uTime, reduceMotion ? 0 : timeSec);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.drawArrays(gl.TRIANGLES, 0, 6);
+                applyScale(scale);
+            };
+            const tick = (now) => {
+                if (disposed)
+                    return;
+                raf = 0;
+                if (!running || lost)
+                    return;
+                const state = stateOf();
+                const target = targetOf(state);
+                const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+                lastNow = now;
+                // reference 参数平滑（速度/强度/色调/长度），u_time 连续累加不重置
+                const blend = 1 - Math.exp(-dt / 0.55);
+                current.speed += (target.speed - current.speed) * blend;
+                current.intensity += (target.intensity - current.intensity) * blend;
+                current.hue += (target.hue - current.hue) * blend;
+                current.length += (target.length - current.length) * blend;
+                // speaking ramp：说话时持续爬到 1，离开 speaking 后平滑回落
+                const rising = state === 'speaking';
+                const speakTau = rising ? 2.0 : 0.65;
+                speak += ((rising ? 1 : 0) - speak) * (1 - Math.exp(-dt / speakTau));
+                const speed = current.speed + speak * 2.4;
+                const intensity = current.intensity + speak * 0.25;
+                const length = Math.min(1.15, current.length + speak * 0.05);
+                const scale = 1 + speak * 0.1;
+                phase += dt * speed;
+                draw(phase, intensity, current.hue, length, scale);
+                if (running && !reduceMotion)
+                    raf = requestAnimationFrame(tick);
+            };
+            const start = () => {
+                if (disposed || running || reduceMotion || lost || document.hidden)
+                    return;
+                running = true;
+                lastNow = performance.now();
+                raf = requestAnimationFrame(tick);
+            };
+            const stop = () => {
+                running = false;
+                if (raf) {
+                    cancelAnimationFrame(raf);
+                    raf = 0;
+                }
+            };
+            const onVisibility = () => {
+                if (document.visibilityState === 'hidden')
+                    stop();
+                else if (!running && !reduceMotion) {
+                    lastNow = performance.now();
+                    running = true;
+                    raf = requestAnimationFrame(tick);
+                }
+            };
+            const onContextLost = (event) => {
+                event.preventDefault();
+                lost = true;
+                stop();
+            };
+            const onContextRestored = () => {
+                lost = false;
+                if (initGL()) {
+                    measure();
+                    start();
+                }
+                else if (typeof onFail === 'function') {
+                    onFail();
+                }
+            };
+            document.addEventListener('visibilitychange', onVisibility);
+            canvas.addEventListener('webglcontextlost', onContextLost);
+            canvas.addEventListener('webglcontextrestored', onContextRestored);
+            const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+            if (resizeObserver)
+                resizeObserver.observe(host);
+            if (reduceMotion) {
+                const p = targetOf(stateOf());
+                draw(0, p.intensity, p.hue, p.length, 1);
+            }
+            else {
+                start();
+            }
+            return () => {
+                disposed = true;
+                stop();
+                if (resizeObserver)
+                    resizeObserver.disconnect();
+                themeObserver.disconnect();
+                document.removeEventListener('visibilitychange', onVisibility);
+                canvas.removeEventListener('webglcontextlost', onContextLost);
+                canvas.removeEventListener('webglcontextrestored', onContextRestored);
+                try {
+                    if (!gl.isContextLost() && program && buffer) {
+                        gl.deleteBuffer(buffer);
+                        gl.deleteProgram(program);
+                    }
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+        }
+        function startOrbCanvas2d(canvas, stateRef) {
+            const ctx = canvas.getContext('2d');
+            if (!ctx)
+                return null;
+            let raf = 0;
+            let disposed = false;
+            const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+            const resize = () => {
+                const rect = canvas.getBoundingClientRect();
+                if (!rect.width)
+                    return;
+                const size = Math.max(1, Math.round(rect.width * dpr));
+                if (canvas.width !== size || canvas.height !== size) {
+                    canvas.width = size;
+                    canvas.height = size;
+                }
+            };
+            resize();
+            const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+            if (observer)
+                observer.observe(canvas);
+            const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            const tick = (now) => {
+                if (disposed)
+                    return;
+                drawOrbCanvas(canvas, ctx, (now - start) / 1000, stateRef.current || 'idle');
+                raf = requestAnimationFrame(tick);
+            };
+            if (reduce)
+                drawOrbCanvas(canvas, ctx, 0, stateRef.current || 'idle');
+            else
+                raf = requestAnimationFrame(tick);
+            return () => {
+                disposed = true;
+                if (raf)
+                    cancelAnimationFrame(raf);
+                if (observer)
+                    observer.disconnect();
+            };
+        }
+        function OrbCanvas({ state }) {
+            const ref = useRef(null);
+            const stateRef = useRef(state);
+            stateRef.current = state;
+            useEffect(() => {
+                const host = ref.current;
+                if (!host)
+                    return undefined;
+                let disposed = false;
+                let glDispose = null;
+                let fbDispose = null;
+                let glCanvas = null;
+                let fbCanvas = null;
+                const removeChildren = () => {
+                    while (host.firstChild)
+                        host.removeChild(host.firstChild);
+                };
+                const fallbackTo2D = () => {
+                    if (disposed || fbCanvas)
+                        return;
+                    if (glDispose) {
+                        try {
+                            glDispose();
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        glDispose = null;
+                    }
+                    if (glCanvas) {
+                        try {
+                            host.removeChild(glCanvas);
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        glCanvas = null;
+                    }
+                    fbCanvas = document.createElement('canvas');
+                    fbCanvas.className = 'ofish-orb-canvas';
+                    fbCanvas.setAttribute('aria-hidden', 'true');
+                    host.appendChild(fbCanvas);
+                    fbDispose = startOrbCanvas2d(fbCanvas, stateRef);
+                    if (!fbDispose) {
+                        try {
+                            host.removeChild(fbCanvas);
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        fbCanvas = null;
+                    }
+                };
+                glCanvas = document.createElement('canvas');
+                glCanvas.className = 'ofish-orb-canvas';
+                glCanvas.setAttribute('aria-hidden', 'true');
+                host.appendChild(glCanvas);
+                glDispose = startOrbWebGL(glCanvas, host, stateRef, fallbackTo2D);
+                if (!glDispose)
+                    fallbackTo2D();
+                return () => {
+                    disposed = true;
+                    if (glDispose) {
+                        try {
+                            glDispose();
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        glDispose = null;
+                    }
+                    if (fbDispose) {
+                        try {
+                            fbDispose();
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        fbDispose = null;
+                    }
+                    removeChildren();
+                };
+            }, []);
+            return h('div', { ref, className: 'ofish-orb-canvas-host', 'aria-hidden': 'true' });
+        }
+        // ---- 通用小控件 ----
+        function Switch({ checked, onChange, label }) {
+            return h('button', {
+                type: 'button',
+                role: 'switch',
+                'aria-checked': !!checked,
+                'aria-label': label,
+                className: 'ofish-switch' + (checked ? ' is-on' : ''),
+                onClick: () => onChange(!checked),
+            }, h('span', { className: 'ofish-switch-thumb' }));
+        }
+        function Segmented({ value, options, onChange, compact }) {
+            return h('div', {
+                className: 'ofish-seg' + (compact ? ' ofish-seg--compact' : ''),
+            }, options.map((o) => h('button', {
+                key: o.value,
+                type: 'button',
+                onClick: () => onChange(o.value),
+                className: 'ofish-seg-btn' + (value === o.value ? ' is-active' : ''),
+                'aria-pressed': value === o.value,
+            }, o.label)));
+        }
+        function Section({ title, extra, children }) {
+            return h('section', { className: 'ofish-card' }, title
+                ? h('div', { className: 'ofish-card-head' }, h('span', { className: 'ofish-card-title' }, title), extra ? h('span', { className: 'ofish-card-extra' }, extra) : null)
+                : null, h('div', { className: 'ofish-card-body' }, children));
+        }
+        function OmniFishBody(props) {
+            const panelSessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
+            const [tab, setTab] = useState('chat');
+            const [config, setConfig] = useState({
+                endpoint: '',
+                refAudioLang: 'zh',
+                voiceRef: '',
+                voiceOptions: [],
+                voiceHint: '',
+                video: false,
+                tools: false,
+                quality: 'sd',
+                hasKey: false,
+                keyRef: '',
+                systemPrompt: '',
+                defaultSystemPrompt: '',
+            });
+            const [status, setStatus] = useState({
+                status: 'idle',
+                connected: false,
+                endpoint: false,
+                transcript: [],
+                tasks: [],
+                lastError: null,
+            });
+            const [lang, setLang] = useState('zh');
+            const [video, setVideo] = useState(false);
+            const [quality, setQuality] = useState('sd');
+            const [starting, setStarting] = useState(false);
+            const [localError, setLocalError] = useState(null);
+            const [keyValue, setKeyValue] = useState('');
+            const [savingKey, setSavingKey] = useState(false);
+            const [keyMsg, setKeyMsg] = useState(null);
+            const [sysPrompt, setSysPrompt] = useState('');
+            const [savingSys, setSavingSys] = useState(false);
+            const [sysMsg, setSysMsg] = useState(null);
+            const [voiceLang, setVoiceLang] = useState('zh');
+            const [voiceRef, setVoiceRef] = useState('');
+            const [voiceAdvanced, setVoiceAdvanced] = useState(false);
+            const [savingVoice, setSavingVoice] = useState(false);
+            const [voiceMsg, setVoiceMsg] = useState(null);
+            // ---- 音视频（麦克风/摄像头/播放） ----
+            const [avError, setAvError] = useState(null);
+            const [speaking, setSpeaking] = useState(false);
+            const speakingTimerRef = useRef(null);
+            const [cameraOn, setCameraOn] = useState(false);
+            const [screenOn, setScreenOn] = useState(false);
+            const videoMode = video || screenOn;
+            const [bottomBarH, setBottomBarH] = useState(0);
+            const bottomBarRef = useRef(null);
+            const wsRef = useRef(null);
+            const wsPendingRef = useRef(false);
+            const audioGenRef = useRef(0);
+            const micRef = useRef(null);
+            const camRef = useRef(null);
+            const camPreviewRef = useRef(null);
+            const screenRef = useRef(null);
+            const playRef = useRef(null);
+            const msgListRef = useRef(null);
+            const qualityRef = useRef(quality);
+            qualityRef.current = quality;
+            // 挂载时拉配置
+            useEffect(() => {
+                let alive = true;
+                fetch('/api/omni-fish/v4/config')
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((c) => {
+                    if (!alive || !c || typeof c !== 'object')
+                        return;
+                    setConfig(c);
+                    setLang(c.refAudioLang === 'en' ? 'en' : 'zh');
+                    setVideo(c.video === true);
+                    setQuality(c.quality === 'hd' ? 'hd' : 'sd');
+                    setSysPrompt(typeof c.systemPrompt === 'string' && c.systemPrompt.trim() !== ''
+                        ? c.systemPrompt
+                        : typeof c.defaultSystemPrompt === 'string'
+                            ? c.defaultSystemPrompt
+                            : '');
+                    setVoiceLang(c.refAudioLang === 'en' ? 'en' : 'zh');
+                    setVoiceRef(typeof c.voiceRef === 'string' ? c.voiceRef : '');
+                })
+                    .catch(() => { });
+                return () => {
+                    alive = false;
+                };
+            }, []);
+            // 每 1.3 秒轮询状态
+            useEffect(() => {
+                let alive = true;
+                const tick = () => {
+                    fetch('/api/omni-fish/v4/status')
+                        .then((r) => (r.ok ? r.json() : null))
+                        .then((s) => {
+                        if (alive && s && typeof s === 'object' && !Array.isArray(s))
+                            setStatus(s);
+                    })
+                        .catch(() => { });
+                };
+                tick();
+                const timer = setInterval(tick, 1300);
+                return () => {
+                    alive = false;
+                    clearInterval(timer);
+                };
+            }, []);
+            const refreshStatus = () => {
+                fetch('/api/omni-fish/v4/status')
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((s) => {
+                    if (s && typeof s === 'object' && !Array.isArray(s))
+                        setStatus(s);
+                })
+                    .catch(() => { });
+            };
+            const runAction = (path, body = undefined) => {
+                if (starting)
+                    return;
+                setStarting(true);
+                setLocalError(null);
+                const init = { method: 'POST' };
+                if (body !== undefined) {
+                    init.headers = { 'Content-Type': 'application/json' };
+                    init.body = JSON.stringify(body);
+                }
+                fetch(path, init)
+                    .then((r) => (r.json ? r.json().catch(() => ({ ok: false })) : { ok: false }))
+                    .then((res) => {
+                    if (res && res.ok === false)
+                        setLocalError(res.error || '操作失败');
+                    refreshStatus();
+                })
+                    .catch((err) => {
+                    setLocalError(String((err && err.message) || err || '操作失败'));
+                })
+                    .finally(() => setStarting(false));
+            };
+            const onMainClick = () => {
+                if (starting)
+                    return;
+                if (status.connected) {
+                    runAction('/api/omni-fish/v4/stop');
+                }
+                else {
+                    runAction('/api/omni-fish/v4/start', {
+                        video: videoMode,
+                        lang,
+                        tools: true,
+                        quality,
+                        sessionId: panelSessionId,
+                    });
+                }
+            };
+            // 未连接时点击 orb 即可开始通话（连接中/已连接时 no-op，避免重复 start）
+            const onOrbClick = () => {
+                if (status.connected || starting)
+                    return;
+                onMainClick();
+            };
+            // ---- 音频播放（MiniCPM-o spoken 音频：24kHz PCM16） ----
+            const playPcm16 = (bytes) => {
+                if (!bytes || bytes.byteLength === 0)
+                    return;
+                const AC = window.AudioContext || window.webkitAudioContext;
+                if (!AC)
+                    return;
+                if (!playRef.current)
+                    playRef.current = { ctx: new AC(), nextTime: 0 };
+                const p = playRef.current;
+                if (p.ctx.state === 'suspended')
+                    p.ctx.resume().catch(() => { });
+                const n = Math.floor(bytes.byteLength / 2);
+                if (n <= 0)
+                    return;
+                const buffer = p.ctx.createBuffer(1, n, 24000);
+                const ch = buffer.getChannelData(0);
+                const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                for (let i = 0; i < n; i++)
+                    ch[i] = dv.getInt16(i * 2, true) / 32768;
+                const src = p.ctx.createBufferSource();
+                src.buffer = buffer;
+                src.connect(p.ctx.destination);
+                const now = p.ctx.currentTime;
+                if (p.nextTime < now)
+                    p.nextTime = now;
+                src.start(p.nextTime);
+                p.nextTime += buffer.duration;
+                if (speakingTimerRef.current)
+                    clearTimeout(speakingTimerRef.current);
+                setSpeaking(true);
+                const remaining = Math.max(0, (p.nextTime - p.ctx.currentTime) * 1000) + 320;
+                speakingTimerRef.current = setTimeout(() => {
+                    speakingTimerRef.current = null;
+                    const cur = playRef.current;
+                    if (cur && cur.ctx.currentTime + 0.05 < cur.nextTime)
+                        return;
+                    setSpeaking(false);
+                }, remaining);
+            };
+            const stopPlayback = () => {
+                if (speakingTimerRef.current) {
+                    clearTimeout(speakingTimerRef.current);
+                    speakingTimerRef.current = null;
+                }
+                setSpeaking(false);
+                const p = playRef.current;
+                if (!p)
+                    return;
+                playRef.current = null;
+                try {
+                    p.ctx.close();
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const stopMic = () => {
+                const m = micRef.current;
+                if (!m)
+                    return;
+                micRef.current = null;
+                try {
+                    m.proc.onaudioprocess = null;
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    m.proc.disconnect();
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    m.source.disconnect();
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    m.mute.disconnect();
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    m.ctx.close();
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    m.stream.getTracks().forEach((t) => t.stop());
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const stopCamera = () => {
+                setCameraOn(false);
+                const c = camRef.current;
+                if (!c)
+                    return;
+                camRef.current = null;
+                if (c.timer)
+                    clearInterval(c.timer);
+                try {
+                    c.stream.getTracks().forEach((t) => t.stop());
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    c.video.srcObject = null;
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const describeAvError = (kind, error) => {
+                const name = (error && error.name) || '';
+                const msg = error && error.message ? String(error.message) : '';
+                const label = kind === 'camera' ? '摄像头' : '麦克风';
+                if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+                    return (label +
+                        '权限被拒绝：请在浏览器地址栏的站点权限，或系统「隐私与安全性」里允许' +
+                        label +
+                        '访问，然后点「重试授权」。');
+                }
+                if (name === 'NotFoundError' || name === 'DevicesNotFoundError')
+                    return '未找到可用的' + label + '设备。';
+                if (name === 'NotReadableError' || name === 'TrackStartError')
+                    return label + '正被其他程序占用，请关闭占用程序后重试。';
+                return label + '不可用：' + (msg || name || '未知错误');
+            };
+            const startCamera = async () => {
+                if (camRef.current)
+                    return;
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+                    });
+                    const videoEl = document.createElement('video');
+                    videoEl.autoplay = true;
+                    videoEl.muted = true;
+                    videoEl.playsInline = true;
+                    videoEl.srcObject = stream;
+                    try {
+                        await videoEl.play();
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                    const canvas = document.createElement('canvas');
+                    const sendFrame = () => {
+                        if (!camRef.current)
+                            return;
+                        if (screenRef.current)
+                            return; // 屏幕共享优先：屏幕帧接管 omni 的画面输入
+                        const ws = wsRef.current;
+                        if (!ws || ws.readyState !== 1)
+                            return;
+                        const w = videoEl.videoWidth;
+                        const h = videoEl.videoHeight;
+                        if (!w || !h)
+                            return;
+                        const scale = Math.min(1280 / w, 1280 / h, 1);
+                        canvas.width = Math.max(1, Math.round(w * scale));
+                        canvas.height = Math.max(1, Math.round(h * scale));
+                        const c2d = canvas.getContext('2d');
+                        if (!c2d)
+                            return;
+                        c2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+                        const dataUrl = canvas.toDataURL('image/jpeg', qualityRef.current === 'hd' ? 0.9 : 0.6);
+                        try {
+                            ws.send(JSON.stringify({ type: 'video', data: dataUrl.replace(/^data:[^,]*,/, '') }));
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                    };
+                    const timer = setInterval(sendFrame, 1000);
+                    camRef.current = { stream, video: videoEl, canvas, timer };
+                    setCameraOn(true);
+                }
+                catch (error) {
+                    setCameraOn(false);
+                    setAvError(describeAvError('camera', error));
+                }
+            };
+            const stopScreen = () => {
+                const s = screenRef.current;
+                screenRef.current = null;
+                setScreenOn(false);
+                if (!s)
+                    return;
+                if (s.timer)
+                    clearInterval(s.timer);
+                try {
+                    s.stream.getTracks().forEach((t) => {
+                        t.onended = null;
+                        t.stop();
+                    });
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    s.video.srcObject = null;
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const startScreenShare = async () => {
+                if (screenRef.current)
+                    return;
+                if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+                    setLocalError('当前环境不支持屏幕共享：请在 Chrome 中打开 Web GUI（需要安全上下文），并允许屏幕共享。');
+                    return;
+                }
+                // 视频帧只会在 omni/视频模式会话里被接受；已连接的音频模式会话无法中途切换。
+                if (status.connected && !video) {
+                    setLocalError('屏幕共享需要视频模式：请先结束通话，再以视频模式开始通话。');
+                    return;
+                }
+                setLocalError(null);
+                try {
+                    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+                    if (screenRef.current) {
+                        try {
+                            stream.getTracks().forEach((t) => t.stop());
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        return;
+                    }
+                    const videoEl = document.createElement('video');
+                    videoEl.autoplay = true;
+                    videoEl.muted = true;
+                    videoEl.playsInline = true;
+                    videoEl.srcObject = stream;
+                    try {
+                        await videoEl.play();
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                    const canvas = document.createElement('canvas');
+                    const sendFrame = () => {
+                        if (!screenRef.current)
+                            return;
+                        const ws = wsRef.current;
+                        if (!ws || ws.readyState !== 1)
+                            return;
+                        const w = videoEl.videoWidth;
+                        const h = videoEl.videoHeight;
+                        if (!w || !h)
+                            return;
+                        const scale = Math.min(1280 / w, 1280 / h, 1);
+                        canvas.width = Math.max(1, Math.round(w * scale));
+                        canvas.height = Math.max(1, Math.round(h * scale));
+                        const c2d = canvas.getContext('2d');
+                        if (!c2d)
+                            return;
+                        c2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+                        const dataUrl = canvas.toDataURL('image/jpeg', qualityRef.current === 'hd' ? 0.9 : 0.6);
+                        try {
+                            ws.send(JSON.stringify({ type: 'video', data: dataUrl.replace(/^data:[^,]*,/, '') }));
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                    };
+                    const timer = setInterval(sendFrame, 1000);
+                    const track = typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks()[0] : null;
+                    if (track) {
+                        track.onended = () => {
+                            stopScreen();
+                        };
+                    }
+                    screenRef.current = { stream, video: videoEl, canvas, timer };
+                    setScreenOn(true);
+                    // 屏幕优先于摄像头：停掉摄像头采集，释放设备；关闭屏幕共享后若 video 仍开则自动恢复。
+                    stopCamera();
+                }
+                catch (error) {
+                    const name = (error && error.name) || '';
+                    // 用户取消/拒绝选择屏幕：静默回到关闭，不报错。
+                    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'AbortError')
+                        return;
+                    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+                        setLocalError('未找到可共享的屏幕或窗口。');
+                        return;
+                    }
+                    if (name === 'SecurityError') {
+                        setLocalError('屏幕共享被浏览器安全策略拒绝：请使用 Chrome 打开 Web GUI，并通过 https 或 localhost 访问。');
+                        return;
+                    }
+                    setLocalError('屏幕共享失败：' + (error && error.message ? String(error.message) : name || '未知错误'));
+                }
+            };
+            const startMic = async () => {
+                if (micRef.current)
+                    return;
+                if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                    setAvError('当前环境不支持麦克风采集，请在浏览器中打开 Web GUI 并允许麦克风权限。');
+                    return;
+                }
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                    });
+                    const AC = window.AudioContext || window.webkitAudioContext;
+                    let ctx;
+                    try {
+                        ctx = new AC({ sampleRate: 16000 });
+                    }
+                    catch {
+                        ctx = new AC();
+                    }
+                    if (ctx.state === 'suspended') {
+                        try {
+                            await ctx.resume();
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                    }
+                    const source = ctx.createMediaStreamSource(stream);
+                    const proc = ctx.createScriptProcessor(4096, 1, 1);
+                    const mute = ctx.createGain();
+                    mute.gain.value = 0;
+                    const ratio = ctx.sampleRate / 16000;
+                    let pending = [];
+                    proc.onaudioprocess = (e) => {
+                        const input = e.inputBuffer.getChannelData(0);
+                        let samples = input;
+                        if (Math.abs(ratio - 1) > 0.001) {
+                            const outLen = Math.max(1, Math.floor(input.length / ratio));
+                            const out = new Float32Array(outLen);
+                            for (let i = 0; i < outLen; i++) {
+                                const pos = i * ratio;
+                                const i0 = Math.floor(pos);
+                                const frac = pos - i0;
+                                const a = input[i0] || 0;
+                                const b = input[Math.min(i0 + 1, input.length - 1)] || 0;
+                                out[i] = a * (1 - frac) + b * frac;
+                            }
+                            samples = out;
+                        }
+                        const pcm = new Int16Array(samples.length);
+                        for (let i = 0; i < samples.length; i++) {
+                            const s = Math.max(-1, Math.min(1, samples[i]));
+                            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+                        }
+                        for (let i = 0; i < pcm.length; i++)
+                            pending.push(pcm[i]);
+                        const ws = wsRef.current;
+                        while (pending.length >= 2048) {
+                            const chunk = new Int16Array(pending.slice(0, 2048));
+                            pending = pending.slice(2048);
+                            if (ws && ws.readyState === 1) {
+                                try {
+                                    ws.send(chunk.buffer);
+                                }
+                                catch {
+                                    /* 忽略 */
+                                }
+                            }
+                        }
+                    };
+                    source.connect(proc);
+                    proc.connect(mute);
+                    mute.connect(ctx.destination);
+                    micRef.current = { ctx, source, proc, mute, stream };
+                }
+                catch (error) {
+                    setAvError(describeAvError('mic', error));
+                }
+            };
+            const retryAv = () => {
+                setAvError(null);
+                if (status.connected)
+                    void startMic();
+                if (video)
+                    void startCamera();
+                if (!status.connected && !video) {
+                    setLocalError('请先开始通话，再重试麦克风授权');
+                }
+            };
+            const openAudioSocket = async (gen) => {
+                if (wsRef.current || wsPendingRef.current)
+                    return wsRef.current;
+                wsPendingRef.current = true;
+                try {
+                    let base = '';
+                    try {
+                        const boot = window.dshDesktopBoot;
+                        if (boot !== undefined && boot !== null && typeof boot.ready === 'function') {
+                            const info = await boot.ready();
+                            if (info !== null && info !== undefined && typeof info.streamBaseUrl === 'string')
+                                base = info.streamBaseUrl;
+                        }
+                    }
+                    catch {
+                        /* 回退同源 */
+                    }
+                    if (gen !== undefined && gen !== audioGenRef.current)
+                        return null;
+                    if (base === '')
+                        base = location.origin;
+                    const wsUrl = base.replace(/^http/, 'ws').replace(/\/$/, '') + '/api/omni-fish/v4/audio';
+                    const ws = new WebSocket(wsUrl);
+                    ws.binaryType = 'arraybuffer';
+                    ws.onmessage = (ev) => {
+                        if (ev.data instanceof ArrayBuffer)
+                            playPcm16(new Uint8Array(ev.data));
+                    };
+                    ws.onerror = () => {
+                        setAvError('音频通道连接失败');
+                    };
+                    wsRef.current = ws;
+                    return ws;
+                }
+                catch {
+                    setAvError('音频通道连接失败');
+                    return null;
+                }
+                finally {
+                    wsPendingRef.current = false;
+                }
+            };
+            const openInBrowser = () => {
+                setLocalError(null);
+                fetch('/api/omni-fish/v4/open-browser', { method: 'POST' })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok === false)
+                        setLocalError(res.error || '打开浏览器失败');
+                })
+                    .catch((err) => {
+                    setLocalError(String((err && err.message) || err || '打开浏览器失败'));
+                });
+            };
+            // 连接后自动开麦克风；断开后收掉麦克风、播放、音频通道与屏幕共享（摄像头由 video 开关单独控制）。
+            useEffect(() => {
+                if (!status.connected) {
+                    audioGenRef.current += 1;
+                    stopMic();
+                    stopPlayback();
+                    stopScreen();
+                    const ws = wsRef.current;
+                    wsRef.current = null;
+                    if (ws) {
+                        try {
+                            ws.close();
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                    }
+                    setAvError(null);
+                    return undefined;
+                }
+                setAvError(null);
+                const gen = ++audioGenRef.current;
+                void openAudioSocket(gen);
+                void startMic();
+                return undefined;
+            }, [status.connected]);
+            // 摄像头预览只跟开关走：开关打开就启动摄像头（即使尚未开始通话），关闭就停止。
+            // 屏幕共享不占用/替换摄像头预览：摄像头开则照常显示摄像头，屏幕帧只是优先于摄像头帧发送。
+            useEffect(() => {
+                if (video)
+                    void startCamera();
+                else
+                    stopCamera();
+            }, [video]);
+            // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
+            useEffect(() => {
+                const v = camPreviewRef.current;
+                const c = camRef.current;
+                if (!v || !c)
+                    return undefined;
+                try {
+                    v.srcObject = c.stream;
+                    const p = v.play();
+                    if (p && typeof p.catch === 'function')
+                        p.catch(() => { });
+                }
+                catch {
+                    /* 忽略 */
+                }
+                return () => {
+                    try {
+                        v.srcObject = null;
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                };
+            }, [cameraOn]);
+            // 卸载清理
+            useEffect(() => () => {
+                stopMic();
+                stopCamera();
+                stopScreen();
+                stopPlayback();
+                const ws = wsRef.current;
+                wsRef.current = null;
+                if (ws) {
+                    try {
+                        ws.close();
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                }
+            }, []);
+            const saveVoice = () => {
+                if (savingVoice)
+                    return;
+                setSavingVoice(true);
+                setVoiceMsg(null);
+                fetch('/api/omni-fish/v4/voice', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ refAudioLang: voiceLang, voiceRef }),
+                })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok !== false) {
+                        setVoiceMsg({ ok: true, text: '已保存（下次开始通话生效）' });
+                        setLang(voiceLang);
+                        setConfig((c) => Object.assign({}, c, { refAudioLang: voiceLang, voiceRef }));
+                    }
+                    else {
+                        setVoiceMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+                    }
+                })
+                    .catch((err) => setVoiceMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+                    .finally(() => setSavingVoice(false));
+            };
+            const saveSystemPrompt = (value) => {
+                if (savingSys)
+                    return;
+                const text = typeof value === 'string' ? value : sysPrompt;
+                setSavingSys(true);
+                setSysMsg(null);
+                fetch('/api/omni-fish/v4/system-prompt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ value: text }),
+                })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok !== false) {
+                        const next = typeof value === 'string' && value === '' ? config.defaultSystemPrompt || '' : text;
+                        if (typeof value === 'string' && value === '')
+                            setSysPrompt(next);
+                        setSysMsg({
+                            ok: true,
+                            text: typeof value === 'string' && value === ''
+                                ? '已恢复默认提示词（下次通话生效）'
+                                : '已保存（下次通话生效）',
+                        });
+                        setConfig((c) => Object.assign({}, c, { systemPrompt: typeof value === 'string' && value === '' ? '' : text }));
+                    }
+                    else {
+                        setSysMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+                    }
+                })
+                    .catch((err) => setSysMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+                    .finally(() => setSavingSys(false));
+            };
+            const saveKey = () => {
+                if (savingKey || !keyValue)
+                    return;
+                setSavingKey(true);
+                setKeyMsg(null);
+                fetch('/api/omni-fish/v4/key', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ value: keyValue }),
+                })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok !== false) {
+                        setKeyValue('');
+                        setKeyMsg({ ok: true, text: '已保存' });
+                        setConfig((c) => Object.assign({}, c, { hasKey: true }));
+                    }
+                    else {
+                        setKeyMsg({ ok: false, text: res && res.error ? '保存失败：' + res.error : '保存失败' });
+                    }
+                })
+                    .catch(() => setKeyMsg({ ok: false, text: '保存失败' }))
+                    .finally(() => setSavingKey(false));
+            };
+            const tasks = Array.isArray(status.tasks) ? status.tasks : [];
+            const taskList = tasks.length > 0
+                ? h('div', { className: 'ofish-tasks' }, h('div', { className: 'ofish-tasks-title' }, '任务列表（' +
+                    tasks.filter((t) => t && t.status === 'running').length +
+                    ' 进行中 / ' +
+                    tasks.length +
+                    '）'), h('div', { className: 'ofish-tasks-list' }, tasks
+                    .slice(-6)
+                    .reverse()
+                    .map((t, i) => {
+                    const running = t.status === 'running';
+                    const elapsed = Math.max(0, Math.round(((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000));
+                    const stateLabel = running
+                        ? '执行中' + (t.step ? ' · 第 ' + t.step + ' 步' : '')
+                        : t.status === 'error'
+                            ? '失败'
+                            : '已完成';
+                    const kindLabel = t.kind === 'standalone' ? '独立' : '主';
+                    const amendLabel = t.amendments > 0 ? ' · 追加' + t.amendments : '';
+                    return h('div', {
+                        key: t.id || i,
+                        className: 'ofish-task' + (running ? ' is-running' : t.status === 'error' ? ' is-error' : ' is-done'),
+                    }, h('div', { className: 'ofish-task-head' }, h('span', { className: 'ofish-task-dot' }), h('span', { className: 'ofish-task-kind' }, kindLabel), h('span', { className: 'ofish-task-title' }, String(t.task || '').slice(0, 120)), h('span', { className: 'ofish-task-state' }, stateLabel + ' · ' + elapsed + 's' + amendLabel)), running && t.progress ? h('div', { className: 'ofish-task-progress' }, String(t.progress)) : null, t.status === 'error' && t.error
+                        ? h('div', { className: 'ofish-task-progress' }, String(t.error))
+                        : null);
+                })))
+                : null;
+            const transcript = Array.isArray(status.transcript) ? status.transcript : [];
+            const connected = !!status.connected;
+            const lastError = localError || avError || status.lastError || null;
+            const langLabel = lang === 'en' ? 'English' : '中文';
+            const statusLabel = STATUS_LABELS[status.status] || (connected ? '已连接' : '未连接');
+            const activeStatus = connected ||
+                status.status === 'connecting' ||
+                status.status === 'queue' ||
+                status.status === 'listening' ||
+                status.status === 'running-agent';
+            // transcript 更新时自动滚到底部（只在消息详情 tab 滚动）
+            useEffect(() => {
+                const el = tab === 'messages' ? msgListRef.current : null;
+                if (el)
+                    el.scrollTop = el.scrollHeight;
+            }, [transcript.length, tab]);
+            const renderRow = (m, i) => {
+                const role = m && m.role;
+                const label = ROLE_LABELS[role] || role || '消息';
+                const color = ROLE_COLORS[role] || C.labelSecondary;
+                const roleKey = role === 'assistant' ||
+                    role === 'task' ||
+                    role === 'agent' ||
+                    role === 'error' ||
+                    role === 'user' ||
+                    role === 'tool'
+                    ? role
+                    : 'other';
+                return h('div', {
+                    key: i,
+                    className: 'ofish-msg ofish-msg--' + roleKey,
+                }, h('div', { className: 'ofish-msg-role', style: { color } }, h('span', { className: 'ofish-msg-dot', style: { background: color } }), label), h('div', { className: 'ofish-msg-text' }, m && m.text != null ? String(m.text) : ''));
+            };
+            const rows = transcript.map((m, i) => renderRow(m, i));
+            // 对话 tab 只显示 omni 自己的最新一条回复：仅取最近一条 role 为 assistant 且有文本的消息，
+            // 不显示 DSH agent 结果，也不回退到 agent/task/error 等其他 role。
+            const latestReply = (() => {
+                for (let i = transcript.length - 1; i >= 0; i--) {
+                    const m = transcript[i];
+                    if (!m || m.role !== 'assistant')
+                        continue;
+                    if (typeof m.text !== 'string' || m.text.trim() === '')
+                        continue;
+                    return m;
+                }
+                return null;
+            })();
+            const tabBtn = (key, label) => h('button', {
+                key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': tab === key,
+                className: 'ofish-tab' + (tab === key ? ' is-active' : ''),
+                onClick: () => setTab(key),
+            }, label);
+            const topBar = h('header', { className: 'ofish-header' }, h('div', { className: 'ofish-header-top' }, h('div', { className: 'ofish-title-wrap' }, h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'), h('div', { className: 'ofish-subtitle' }, connected ? '实时通话进行中' : '全模态实时对话')), h('div', { className: 'ofish-header-actions' }, h('button', {
+                type: 'button',
+                className: 'ofish-lang-btn',
+                title: '切换通话语言（当前：' + langLabel + '）',
+                'aria-label': '切换通话语言，当前' + langLabel,
+                onClick: () => setLang((v) => (v === 'zh' ? 'en' : 'zh')),
+            }, iconGlobe(13), h('span', null, langLabel), iconChevron(10)))), h('div', { className: 'ofish-tabs', role: 'tablist' }, tabBtn('chat', '对话'), tabBtn('messages', '消息详情'), tabBtn('settings', '设置')));
+            const orbState = !connected
+                ? 'idle'
+                : speaking
+                    ? 'speaking'
+                    : status.status === 'running-agent'
+                        ? 'thinking'
+                        : status.status === 'queue'
+                            ? 'queue'
+                            : status.status === 'connecting'
+                                ? 'connecting'
+                                : 'listening';
+            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', {
+                className: 'ofish-orb-wrap' + (connected ? ' is-live' : '') + (!connected && !starting ? ' is-clickable' : ''),
+                'data-state': orbState,
+                role: 'button',
+                tabIndex: 0,
+                'aria-label': connected ? '通话中' : '开始通话',
+                'aria-disabled': connected || starting ? 'true' : undefined,
+                title: connected ? '通话已连接' : '点击 orb 开始通话',
+                onClick: onOrbClick,
+                onKeyDown: (e) => {
+                    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                        e.preventDefault();
+                        onOrbClick();
+                    }
+                },
+            }, h('div', {
+                className: 'ofish-orb',
+                style: {
+                    clipPath: 'circle(50% at 50% 50%)',
+                    WebkitClipPath: 'circle(50% at 50% 50%)',
+                    borderRadius: '50%',
+                },
+            }, h(OrbCanvas, { state: orbState }))), h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel)));
+            const emptyState = h('div', { className: 'ofish-empty' }, h('div', { className: 'ofish-empty-icon' }, iconChat(20)), h('div', { className: 'ofish-empty-title' }, '准备就绪，开始对话吧'), h('div', { className: 'ofish-empty-desc' }, '点击下方“' +
+                (videoMode ? '开始视频通话' : '开始语音通话') +
+                '”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'), h('div', { className: 'ofish-empty-pills' }, h('span', { className: 'ofish-pill' }, '语言 · ' + langLabel), h('span', { className: 'ofish-pill' }, videoMode ? '视频模式' : '语音模式'), h('span', { className: 'ofish-pill' }, quality === 'hd' ? '高清' : '普通')));
+            const latestReplyBlock = latestReply
+                ? h('div', { className: 'ofish-latest-reply' }, h('div', { className: 'ofish-latest-reply-role' }, ROLE_LABELS[latestReply.role] || '最新回复'), h('div', { className: 'ofish-latest-reply-text' }, String(latestReply.text)))
+                : emptyState;
+            const chatPane = h('div', { className: 'ofish-chat ofish-chat--center' }, h('div', { className: 'ofish-chat-group' }, orbArea, latestReplyBlock));
+            const emptyMessages = h('div', { className: 'ofish-empty' }, h('div', { className: 'ofish-empty-icon' }, iconChat(20)), h('div', { className: 'ofish-empty-title' }, '暂无消息'), h('div', { className: 'ofish-empty-desc' }, 'omni 的对话、委派任务与 agent 结果都会显示在这里。'));
+            const messagesPane = h('div', { className: 'ofish-chat' }, taskList, rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages);
+            const settingsPane = h('div', { className: 'ofish-settings ofish-scroll' }, h(Section, { title: '服务连接' }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '实时端点 endpoint'), h('input', {
+                type: 'text',
+                readOnly: true,
+                spellCheck: false,
+                className: 'ofish-input ofish-input--readonly',
+                value: config.endpoint || '',
+                placeholder: '未配置 endpoint',
+            }))), h(Section, {
+                title: 'API Key',
+                extra: h('span', { className: 'ofish-tag' + (config.hasKey ? ' is-ok' : '') }, config.hasKey ? '已配置' : '未配置'),
+            }, h('div', { className: 'ofish-inline' }, h('input', {
+                type: 'password',
+                autoComplete: 'new-password',
+                spellCheck: false,
+                className: 'ofish-input',
+                style: { flex: 1, minWidth: 0 },
+                value: keyValue,
+                placeholder: config.hasKey ? '已配置，输入新 Key 可覆盖' : '输入 API Key',
+                onChange: (e) => {
+                    setKeyValue(e.target.value);
+                    setKeyMsg(null);
+                },
+            }), h('button', {
+                type: 'button',
+                disabled: savingKey || !keyValue,
+                onClick: saveKey,
+                className: 'ofish-btn ofish-btn--primary',
+            }, savingKey ? '保存中…' : '保存')), keyMsg
+                ? h('div', {
+                    className: 'ofish-inline-msg ' + (keyMsg.ok ? 'is-ok' : 'is-err'),
+                }, keyMsg.text)
+                : null), h(Section, {
+                title: '声音',
+                extra: h('span', { className: 'ofish-tag' }, voiceRef.trim() === '' ? '默认音色' : '自定义参考音频'),
+            }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '默认音色语言（ref_audio_lang）'), h(Segmented, {
+                value: voiceLang,
+                options: [
+                    { value: 'zh', label: '中文 zh' },
+                    { value: 'en', label: 'English en' },
+                ],
+                onChange: (v) => {
+                    setVoiceLang(v);
+                    setVoiceMsg(null);
+                },
+            })), h('div', { className: 'ofish-help' }, '内置音色由 ref_audio_lang 选择；保存后下次开始通话生效。'), h('div', { className: 'ofish-adv' }, h('button', {
+                type: 'button',
+                className: 'ofish-adv-toggle',
+                'aria-expanded': voiceAdvanced,
+                onClick: () => {
+                    setVoiceAdvanced((v) => !v);
+                    setVoiceMsg(null);
+                },
+            }, h('span', { className: 'ofish-adv-chevron', 'aria-hidden': 'true' }, '\u25B8'), h('span', null, '高级 · 私有化部署')), voiceAdvanced
+                ? h('div', { className: 'ofish-adv-panel' }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（音色克隆 · 需私有化部署）'), h('input', {
+                    type: 'text',
+                    spellCheck: false,
+                    className: 'ofish-input',
+                    value: voiceRef,
+                    placeholder: '/path/to/voice.wav（留空 = 默认音色）',
+                    onChange: (e) => {
+                        setVoiceRef(e.target.value);
+                        setVoiceMsg(null);
+                    },
+                })), h('div', { className: 'ofish-help ofish-adv-note' }, '自定义参考音色（音色克隆）需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点（api.modelbest.cn）会忽略该字段，仍使用默认音色。需为 16kHz 单声道 PCM16 WAV；留空 = 只用 ref_audio_lang 的 zh / en 内置音色；保存后下次开始通话生效。'))
+                : null), h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } }, h('button', {
+                type: 'button',
+                disabled: savingVoice,
+                onClick: saveVoice,
+                className: 'ofish-btn ofish-btn--primary',
+            }, savingVoice ? '保存中…' : '保存')), voiceMsg
+                ? h('div', {
+                    className: 'ofish-inline-msg ' + (voiceMsg.ok ? 'is-ok' : 'is-err'),
+                }, voiceMsg.text)
+                : null), h(Section, {
+                title: '系统提示词',
+                extra: h('span', { className: 'ofish-tag' }, (config.defaultSystemPrompt && sysPrompt === config.defaultSystemPrompt) || sysPrompt.trim() === ''
+                    ? '默认'
+                    : '自定义'),
+            }, h('div', { className: 'ofish-help' }, '当前框内就是生效的提示词（默认已填入，可直接改）；保存后在下次开始通话时生效。'), h('textarea', {
+                className: 'ofish-input',
+                rows: 8,
+                spellCheck: false,
+                style: { width: '100%', resize: 'vertical', minHeight: 150, lineHeight: 1.5 },
+                value: sysPrompt,
+                placeholder: config.defaultSystemPrompt || '输入系统提示词',
+                onChange: (e) => {
+                    setSysPrompt(e.target.value);
+                    setSysMsg(null);
+                },
+            }), h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } }, h('button', {
+                type: 'button',
+                disabled: savingSys,
+                onClick: () => saveSystemPrompt(sysPrompt),
+                className: 'ofish-btn ofish-btn--primary',
+            }, savingSys ? '保存中…' : '保存'), h('button', {
+                type: 'button',
+                disabled: savingSys,
+                onClick: () => saveSystemPrompt(''),
+                className: 'ofish-btn',
+            }, '恢复默认')), sysMsg
+                ? h('div', {
+                    className: 'ofish-inline-msg ' + (sysMsg.ok ? 'is-ok' : 'is-err'),
+                }, sysMsg.text)
+                : null, h('details', { className: 'ofish-help', style: { marginTop: 8 } }, h('summary', { style: { cursor: 'pointer' } }, '查看默认提示词'), h('pre', {
+                style: {
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    margin: '6px 0 0',
+                    fontSize: 11,
+                    lineHeight: 1.5,
+                },
+            }, String(config.defaultSystemPrompt || '')))), h(Section, { title: '麦克风与摄像头权限' }, h('div', { className: 'ofish-help' }, '声音和视频录制默认开启。若被系统或浏览器拒绝，请在地址栏站点权限或系统「隐私与安全性」中允许访问后点「重试授权」。'), IS_DESKTOP
+                ? h('button', {
+                    type: 'button',
+                    onClick: openInBrowser,
+                    className: 'ofish-btn ofish-btn--primary',
+                }, '在浏览器中打开（启用摄像头）')
+                : null), h('div', { className: 'ofish-footnote' }, iconLock(12), h('span', null, 'API Key 存于 DSH 凭据库，不写入配置文件')));
+            const bottomBar = tab === 'chat'
+                ? h('div', { className: 'ofish-bottom', ref: bottomBarRef }, lastError
+                    ? h('div', { className: 'ofish-error' }, iconAlert(14), h('span', null, String(lastError)), avError
+                        ? h('button', {
+                            type: 'button',
+                            className: 'ofish-lang-btn',
+                            onClick: retryAv,
+                        }, '重试授权')
+                        : null)
+                    : null, h('div', { className: 'ofish-controls' }, h('div', { className: 'ofish-ctrl' }, h('span', { className: 'ofish-ctrl-label' }, iconCamera(13), h('span', null, '摄像头')), h(Switch, { checked: video, onChange: setVideo, label: '摄像头' })), h('div', { className: 'ofish-ctrl', title: '录屏：把桌面共享给 omni（使用浏览器屏幕共享）' }, h('span', { className: 'ofish-ctrl-label' }, iconScreen(13), h('span', null, '屏幕共享')), h(Switch, {
+                    checked: screenOn,
+                    onChange: (on) => {
+                        if (on)
+                            void startScreenShare();
+                        else
+                            stopScreen();
+                    },
+                    label: '屏幕共享',
+                })), h('div', { className: 'ofish-ctrl' }, h('span', { className: 'ofish-ctrl-label' }, '清晰度'), h(Segmented, {
+                    value: quality,
+                    compact: true,
+                    options: [
+                        { value: 'sd', label: '普通' },
+                        { value: 'hd', label: '高清' },
+                    ],
+                    onChange: setQuality,
+                }))), h('button', {
+                    type: 'button',
+                    onClick: onMainClick,
+                    disabled: starting,
+                    'aria-busy': starting,
+                    className: 'ofish-cta',
+                }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'))
+                : null;
+            // 底部通话栏高度（含错误提示行），摄像头小窗在『对话』tab 中要抬到它上方
+            useEffect(() => {
+                const el = bottomBarRef.current;
+                if (!el) {
+                    setBottomBarH(0);
+                    return undefined;
+                }
+                const update = () => setBottomBarH(Math.ceil(el.getBoundingClientRect().height));
+                update();
+                let ro = null;
+                if (typeof ResizeObserver !== 'undefined') {
+                    ro = new ResizeObserver(update);
+                    ro.observe(el);
+                }
+                return () => {
+                    if (ro)
+                        ro.disconnect();
+                };
+            }, [tab]);
+            const previewBottom = tab === 'chat' ? (bottomBarH > 0 ? bottomBarH + 12 : 150) : 12;
+            return h('div', {
+                className: 'ofish-root',
+                style: {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    flex: 1,
+                    height: '100%',
+                    minHeight: 0,
+                    overflow: 'hidden',
+                },
+            }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar, cameraOn
+                ? h('div', {
+                    className: 'ofish-cam-preview' + (tab === 'chat' ? ' is-raised' : ''),
+                    style: { bottom: previewBottom + 'px' },
+                }, h('video', {
+                    ref: camPreviewRef,
+                    className: 'ofish-cam-video',
+                    autoPlay: true,
+                    muted: true,
+                    playsInline: true,
+                }), h('span', { className: 'ofish-cam-label' }, 'PREVIEW'))
+                : null);
+        }
+        function OmniFishTitle() {
+            return h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'omni-fish');
+        }
+        return {
+            inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+            apply(ctx) {
+                const t = ctx.locale.bind('omniFish');
+                ctx.effect(() => ctx.locale.register('omniFish', {
+                    zh: {
+                        'tab.title': 'omni-fish',
+                        'guide.title': 'omni-fish',
+                        'guide.description': 'MiniCPM-o 全模态前台 + DeepSeek Harness agent 后台',
+                    },
+                    en: {
+                        'tab.title': 'omni-fish',
+                        'guide.title': 'omni-fish',
+                        'guide.description': 'MiniCPM-o omni foreground with a DeepSeek Harness agent backend',
+                    },
+                }), 'omni-fish.locale');
+                ctx.effect(() => ctx.sidebarRightTabs.register({
+                    id: ID,
+                    kind: KIND,
+                    multiple: false,
+                    priority: 'extension',
+                    title: () => t('tab.title'),
+                    guide: [
+                        { id: 'open', order: 10, title: () => t('guide.title'), description: () => t('guide.description') },
+                    ],
+                }), 'omni-fish.tab-type');
+                ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+                    name: 'sidebar.right.pane.tab',
+                    key: ID,
+                    locale: 'omniFish',
+                }, OmniFishBody)), 'omni-fish.body');
+                ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+                    name: 'sidebar.right.pane.tab.title',
+                    key: ID,
+                }, OmniFishTitle)), 'omni-fish.title');
+            },
+        };
+    },
+});
+//# sourceMappingURL=client.js.map

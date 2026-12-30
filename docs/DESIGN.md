@@ -10,10 +10,15 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS |
-| `client.js` | 右侧面板：对话 / 消息详情 / 设置三个 tab；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
-| `lib/minicpm-client.js` | `semantic-v5` 实时协议最小 WebSocket 客户端（纯 JS，先 `import('ws')`，失败回退 DSH 安装内的 `ws`） |
-| `lib/dsh-bridge.js` | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具 |
+| `src/index.ts` | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS |
+| `src/client.ts` | 右侧面板：对话 / 消息详情 / 设置三个 tab；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
+| `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`） |
+| `src/lib/dsh-bridge.ts` | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具 |
+| `src/lib/memory.ts` | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本 |
+| `src/lib/transcript.ts` | transcript 合并/去重、工具调用记录与委派消息前缀纯函数 |
+| `src/lib/tools.ts` | 训练版 `delegate_task` 工具定义（zh / en） |
+
+`src/` 由 `tsc` 构建到 `dist/`；`package.json` 的 `exports`（`.` → `dist/index.js`，`./client` → `dist/client.js`）指向 `dist`，`files` 包含 `dist` 与 `src`。根目录 `index.js` 仅作为已运行宿主缓存旧入口的兼容桥（`export * from './dist/index.js'`）。`.omni-*` 状态固定在包根目录，构建不会清理。
 
 ## 实时协议（semantic-v5）
 
@@ -43,6 +48,7 @@
   - `agent/turn-stopping` 不再自动把 assistant 文本当结果发出去：若任务仍有挂起的 tool call，会 steer 提醒主 agent 调用 `omni_reply`（最多 2 次）；仍无回复才延迟 8s 兜底交付最近文本一次。
   - 失败（steer 抛错等）时给该 tool call 回错误 `input.tool_result` 并摘掉登记；只有找不到任何挂起 tool call 时才回退 `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)`。
   - 同一主任务可反复追加：不带 `task_id` 的新主任务消息会并入当前仍在进行的 main 任务（`amendments` 数组累积）；带 `task_id` 指向已有主任务也走 `steer`。
+  - 重复委派不再拦截，按追加（amendment）投递：旧版 `findDuplicateDelegation`（相同 message、5 秒窗口、最近受理记录等）拦截已删除，命中也不再返回「重复委派已忽略」；每次 `delegate_task` 都会实际投递（主任务再次 `steer` 并登记 tool call；独立任务再次 `startActivation` 或在已有 child 上 `sendMessage`）。`amendments` 数组只累加规范化后与任务正文或已有追加不同的文本。
 - **独立任务（兼容路径）**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
   - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。
@@ -52,10 +58,10 @@
 ## 历史持久化与上下文注入
 
 - 文件：插件目录 `.omni-history.json`（`.gitignore` 忽略）；prefs 在 `.omni-prefs.json`。
-- 写：`push()` 与任务进度/结束时调用 `scheduleHistoryWrite()`（600ms debounce），写临时文件后 `rename` 原子替换（串行化）。
-- 读：插件 `apply()` 时同步加载，裁剪到 400 条 transcript / 30 条 tasks；`taskSeq`、`mainTaskId` 恢复；加载时仍为 `running` 的任务标记为 `error`（「已中断（插件重载或 DSH 重启）」），`pending` 归零、不保留 activation/controller 引用。
-- 注入：`transcriptForInit()` 取最近 20 条有效记录（总长 ≤ 6000 字符），role 映射为可读标签（`user=用户`、`assistant=omni`、`task=用户需求/委派任务`、`agent=后台结果`、`error=错误`），追加为 `session.init.system.segments` 的第二个 text 段。
-- 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、错误（error）、文本输入（user）；麦克风语音本身不做本地转写。
+- 写：`push()` 与任务进度/结束时调用 `scheduleHistoryWrite()`（600ms debounce），写临时文件后 `rename` 原子替换（串行化）。`push()` 会把 3000ms 内的相邻 `assistant` 文本分片拼接为一条，并按 1500ms 窗口丢弃重复分片（`agent` / `task` / `assistant` / `tool`）；`user` 消息不做重复拦截。
+- 读：插件 `apply()` 时同步加载，裁剪到 400 条 transcript / 30 条 tasks；`taskSeq`、`mainTaskId` 恢复；加载时仍为 `running` 的任务标记为 `error`（「已中断（插件重载或 DSH 重启）」），`pending` 归零、不保留 activation/controller 引用。加载时同样合并相邻 `assistant` 分片（3000ms）并对上述角色做 1000ms 重复清理。
+- 注入：`transcriptForInit()` 取最近 20 条有效记录（总长 ≤ 6000 字符），role 映射为可读标签（`user=用户`、`assistant=omni`、`task=用户需求/委派任务`、`agent=后台结果`、`error=错误`；`tool` 没有中文标签，按原 role 名输出），追加为 `session.init.system.segments` 的第二个 text 段。
+- 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、omni 工具调用（tool，`toolCallTranscriptText` 格式化为 `delegate_task：<message>` 之类的单行摘要）、错误（error）、文本输入（user）；麦克风语音本身不做本地转写。
 
 ## 声音设置
 

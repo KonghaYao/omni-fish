@@ -11,16 +11,18 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - `delegate_task` 任务派发（训练版工具面）：
   - `tools` 只下发一个 `delegate_task`，只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/换题、取消、催问进度都走 `message`，追加时写完整任务。
   - 兼容路径：message 含「独立执行」时仍调起 subagent；`task_id` 旧形态仍由宿主兼容处理，但不再下发给模型。
+  - 重复委派不再去重拦截，按追加（amendment）投递：每次 `delegate_task` 都会实际投递（主任务再次 steer、独立任务再次起/追加 subagent），相同请求不会被忽略；与任务正文或已有 `amendments` 规范化后相同的文本不会重复写入追加列表。
   - 主任务/兼容独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
+- transcript 记录：omni 每次工具调用都会记一条 `tool` 角色消息（如 `delegate_task：<message>`）；同一轮 omni 语音的相邻 `assistant` 分片会在 3 秒窗口内合并为一条，重复分片会被丢弃。
 - 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。
 - 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
 
 ## 使用
 
-1. 本插件作为 DSH bundle 安装并启用后，在会话右侧栏的 `+` / guide 菜单打开 **omni-fish**。
+1. 本插件作为 DSH bundle 安装并启用后，在会话右侧栏的 `+` / guide 菜单打开 **omni-fish**。源码目录安装前需确保 `dist/` 已构建（`pnpm install && pnpm build`）；`package.json` 的 `exports` / `main` 指向 `dist/`（Host `./dist/index.js`、client `./dist/client.js`），`files` 包含 `dist` 与 `src`；根目录 `index.js` 只是兼容旧宿主入口缓存的薄桥。
 2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。
 3. 点击「开始视频通话」即可开始实时对话。摄像头在桌面 Electron 壳中通常不可用，需用「在浏览器中打开」。
 4. 需要把桌面共享给 omni 时，打开通话栏的「屏幕共享」开关（Chrome/安全上下文下可用）；已连接的音频模式需先结束、以视频模式重新开始。

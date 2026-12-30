@@ -1,0 +1,16 @@
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+
+# Lockfile
+pnpm-lock.yaml
+
+# Root compatibility entry and legacy compiled artifacts (src/** is canonical)
+/client.js
+/index.js
+/lib/
+
+# Runtime state kept next to the plugin bundle
+.omni-*/
+.omni-*.json

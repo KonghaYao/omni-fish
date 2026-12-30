@@ -32,14 +32,13 @@ export const MEMORY_THROTTLE_MS = 60_000;
 export const MEMORY_TIMEOUT_MS = 180_000;
 
 /** 取一条 transcript 的时间戳；缺失/非法按 0（这种条目不会被 compact 游标覆盖）。 */
-export const transcriptTs = (entry) => {
+export const transcriptTs = (entry: any): number => {
   if (entry && typeof entry.ts === 'number' && Number.isFinite(entry.ts)) return entry.ts;
   return 0;
 };
 
-const isUsableEntry = (entry) =>
-  entry !== null && typeof entry === 'object'
-  && typeof entry.text === 'string' && entry.text.trim() !== '';
+const isUsableEntry = (entry: any): boolean =>
+  entry !== null && typeof entry === 'object' && typeof entry.text === 'string' && entry.text.trim() !== '';
 
 /**
  * 选出本轮要并入长期记忆的「旧条目」。
@@ -51,16 +50,15 @@ const isUsableEntry = (entry) =>
  * @param {{ compactedThrough?: number, keepRecent?: number, minBatch?: number }} [opts]
  * @returns {{ candidates: object[], nextThrough: number } | null}
  */
-export function selectCompactionCandidates(transcript, opts = {}) {
-  const compactedThrough = Number.isFinite(opts.compactedThrough) && opts.compactedThrough > 0
-    ? opts.compactedThrough : 0;
-  const keepRecent = Number.isInteger(opts.keepRecent) && opts.keepRecent >= 0
-    ? opts.keepRecent : MEMORY_KEEP_RECENT;
-  const minBatch = Number.isInteger(opts.minBatch) && opts.minBatch >= 1
-    ? opts.minBatch : MEMORY_MIN_BATCH;
+export function selectCompactionCandidates(transcript: any, opts: any = {}): any {
+  const compactedThrough =
+    Number.isFinite(opts.compactedThrough) && opts.compactedThrough > 0 ? opts.compactedThrough : 0;
+  const keepRecent = Number.isInteger(opts.keepRecent) && opts.keepRecent >= 0 ? opts.keepRecent : MEMORY_KEEP_RECENT;
+  const minBatch = Number.isInteger(opts.minBatch) && opts.minBatch >= 1 ? opts.minBatch : MEMORY_MIN_BATCH;
 
-  const pending = (Array.isArray(transcript) ? transcript : [])
-    .filter((entry) => isUsableEntry(entry) && transcriptTs(entry) > compactedThrough);
+  const pending = (Array.isArray(transcript) ? transcript : []).filter(
+    (entry) => isUsableEntry(entry) && transcriptTs(entry) > compactedThrough,
+  );
   if (pending.length <= keepRecent) return null;
 
   const candidates = pending.slice(0, pending.length - keepRecent);
@@ -76,7 +74,7 @@ export function selectCompactionCandidates(transcript, opts = {}) {
  * @param {string} compact
  * @returns {string}
  */
-export function buildMemorySegment(compact) {
+export function buildMemorySegment(compact: any): string {
   const text = typeof compact === 'string' ? compact.trim() : '';
   if (text === '') return '';
   return `${MEMORY_SEGMENT_TITLE}\n${text}`;
@@ -99,14 +97,12 @@ export function buildMemorySegment(compact) {
  * }} [opts]
  * @returns {string}
  */
-export function formatRecentTranscript(transcript, opts = {}) {
-  const compactedThrough = Number.isFinite(opts.compactedThrough) && opts.compactedThrough > 0
-    ? opts.compactedThrough : 0;
+export function formatRecentTranscript(transcript: any, opts: any = {}): string {
+  const compactedThrough =
+    Number.isFinite(opts.compactedThrough) && opts.compactedThrough > 0 ? opts.compactedThrough : 0;
   const useCutoff = opts.useCutoff === true;
-  const maxItems = Number.isInteger(opts.maxItems) && opts.maxItems >= 1
-    ? opts.maxItems : MEMORY_INJECT_MAX_ITEMS;
-  const maxChars = Number.isInteger(opts.maxChars) && opts.maxChars >= 1
-    ? opts.maxChars : MEMORY_INJECT_MAX_CHARS;
+  const maxItems = Number.isInteger(opts.maxItems) && opts.maxItems >= 1 ? opts.maxItems : MEMORY_INJECT_MAX_ITEMS;
+  const maxChars = Number.isInteger(opts.maxChars) && opts.maxChars >= 1 ? opts.maxChars : MEMORY_INJECT_MAX_CHARS;
   const roleLabels = opts.roleLabels || TRANSCRIPT_ROLE_LABELS;
   const header = typeof opts.header === 'string' ? opts.header : MEMORY_INJECT_HEADER;
 
@@ -114,7 +110,7 @@ export function formatRecentTranscript(transcript, opts = {}) {
     .filter(isUsableEntry)
     .filter((entry) => !useCutoff || transcriptTs(entry) > compactedThrough);
 
-  const lines = [];
+  const lines: string[] = [];
   let chars = 0;
   for (let i = entries.length - 1; i >= 0 && lines.length < maxItems; i--) {
     const entry = entries[i];
@@ -125,7 +121,6 @@ export function formatRecentTranscript(transcript, opts = {}) {
         // 单条超长：截断到上限内，保证至少有最近一条上下文
         const clipped = line.slice(0, maxChars);
         lines.unshift(clipped);
-        chars += clipped.length + 1;
       }
       break;
     }
@@ -143,7 +138,7 @@ export function formatRecentTranscript(transcript, opts = {}) {
  * @param {{ previousCompact?: string, entries?: readonly object[], roleLabels?: Record<string, string> }} [input]
  * @returns {string}
  */
-export function buildCompactionPrompt(input = {}) {
+export function buildCompactionPrompt(input: any = {}): string {
   const previousCompact = typeof input.previousCompact === 'string' ? input.previousCompact.trim() : '';
   const roleLabels = input.roleLabels || TRANSCRIPT_ROLE_LABELS;
   const entries = (Array.isArray(input.entries) ? input.entries : []).filter(isUsableEntry);

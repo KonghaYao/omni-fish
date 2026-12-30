@@ -11,8 +11,8 @@
  */
 import { randomUUID } from 'node:crypto';
 
-export function createDshBridge(ctx) {
-  const pickMainAgent = (sessionId) => {
+export function createDshBridge(ctx: any) {
+  const pickMainAgent = (sessionId?: string): any => {
     const agents = ctx.agents;
     if (typeof sessionId === 'string' && sessionId !== '') {
       const exact = agents?.get?.(sessionId);
@@ -23,7 +23,7 @@ export function createDshBridge(ctx) {
     return agents?.currentInitiator?.() ?? undefined;
   };
 
-  const textOf = (frame) => {
+  const textOf = (frame: any): string => {
     if (frame === undefined || frame === null) return '';
     const chunk = frame.chunk;
     if (chunk !== null && typeof chunk === 'object' && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
@@ -35,7 +35,7 @@ export function createDshBridge(ctx) {
     return '';
   };
 
-  const finalTextOf = (attempts, current) => {
+  const finalTextOf = (attempts: string[], current: string): string => {
     for (let i = attempts.length - 1; i >= 0; i--) {
       const text = String(attempts[i] ?? '').trim();
       if (text !== '') return text;
@@ -57,11 +57,10 @@ export function createDshBridge(ctx) {
    */
   const OMNI_SOURCE_KIND = 'omni';
   const OMNI_SUMMARY_MAX = 120;
-  const boundSummary = (text) => (text.length <= OMNI_SUMMARY_MAX
-    ? text
-    : `${text.slice(0, OMNI_SUMMARY_MAX - 1)}…`);
-  const delegationLabel = (mode) => (mode === 'standalone' ? '独立执行' : '主任务');
-  const userMessage = (text, { taskId, mode = 'main' } = {}) => {
+  const boundSummary = (text: string): string =>
+    text.length <= OMNI_SUMMARY_MAX ? text : `${text.slice(0, OMNI_SUMMARY_MAX - 1)}…`;
+  const delegationLabel = (mode: string): string => (mode === 'standalone' ? '独立执行' : '主任务');
+  const userMessage = (text: string, { taskId, mode = 'main' }: any = {}) => {
     const who = taskId ? `${delegationLabel(mode)} ${taskId}` : delegationLabel(mode);
     const visible = `【omni 委派 · ${who}】\n${text}`;
     const source = {
@@ -78,14 +77,17 @@ export function createDshBridge(ctx) {
    * 监听某个 agent 的一次回合：收集 assistant 流文本，watchIdle() 后以 whenIdle 结算。
    * 调用方先触发发送，再 watchIdle()，最后 await done。
    */
-  const watch = (agent, { signal, onProgress } = {}) => {
-    const attempts = [];
+  const watch = (agent: any, { signal, onProgress }: any = {}) => {
+    const attempts: string[] = [];
     let current = '';
     let settled = false;
-    let resolveFn;
-    let rejectFn;
-    const done = new Promise((resolve, reject) => { resolveFn = resolve; rejectFn = reject; });
-    let dispose = null;
+    let resolveFn: any;
+    let rejectFn: any;
+    const done = new Promise((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+    let dispose: any = null;
 
     const finalText = () => {
       for (let i = attempts.length - 1; i >= 0; i--) {
@@ -99,8 +101,20 @@ export function createDshBridge(ctx) {
       dispose = null;
       signal?.removeEventListener?.('abort', onAbort);
     };
-    const finish = (text) => { if (!settled) { settled = true; cleanup(); resolveFn(text); } };
-    const fail = (error) => { if (!settled) { settled = true; cleanup(); rejectFn(error); } };
+    const finish = (text) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolveFn(text);
+      }
+    };
+    const fail = (error) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        rejectFn(error);
+      }
+    };
     const onAbort = () => finish(finalText());
 
     try {
@@ -126,16 +140,22 @@ export function createDshBridge(ctx) {
           current = '';
         }
       });
-    } catch { dispose = null; }
+    } catch {
+      dispose = null;
+    }
 
     if (signal !== undefined) {
-      if (signal.aborted) { finish(finalText()); }
-      else signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        finish(finalText());
+      } else signal.addEventListener('abort', onAbort, { once: true });
     }
 
     const watchIdle = () => {
-      try { agent.whenIdle().then(() => finish(finalText()), fail); }
-      catch (error) { fail(error); }
+      try {
+        agent.whenIdle().then(() => finish(finalText()), fail);
+      } catch (error) {
+        fail(error);
+      }
     };
 
     return { done, watchIdle, cancel: cleanup };
@@ -145,7 +165,7 @@ export function createDshBridge(ctx) {
     pickMainAgent,
 
     /** followup：排队一个新回合并唤醒主 agent。 */
-    async run(task, { signal, sessionId, onProgress, taskId, mode } = {}) {
+    async run(task: string, { signal, sessionId, onProgress, taskId, mode }: any = {}) {
       const agent = pickMainAgent(sessionId);
       if (agent === undefined) throw new Error('omni-fish: 没有可用的 DSH agent（主窗口会话未开启）');
       const w = watch(agent, { signal, onProgress });
@@ -156,7 +176,7 @@ export function createDshBridge(ctx) {
     },
 
     /** steer：把需求插话进主 agent 的执行（忙时在最近 step 边界消费，闲时启动新回合）。 */
-    async steer(task, { signal, sessionId, onProgress, taskId, mode } = {}) {
+    async steer(task: string, { signal, sessionId, onProgress, taskId, mode }: any = {}) {
       const agent = pickMainAgent(sessionId);
       if (agent === undefined) throw new Error('omni-fish: 没有可用的 DSH agent（主窗口会话未开启）');
       const w = watch(agent, { signal, onProgress });
@@ -171,7 +191,7 @@ export function createDshBridge(ctx) {
      * 立刻把消息插话进主 agent（不等结果）；主 agent 忙时在最近 step 边界消费，闲时启动新回合。
      * meta.taskId / meta.mode 用于给委派消息打 omni 来源标记（见 userMessage）。
      */
-    steerNow(agent, task, meta = {}) {
+    steerNow(agent: any, task: string, meta: any = {}) {
       if (agent === undefined || agent === null) throw new Error('omni-fish: 没有可用的 DSH agent（主窗口会话未开启）');
       if (typeof agent.steer === 'function') agent.steer(userMessage(task, meta));
       else agent.followup(userMessage(task, meta));
@@ -182,17 +202,21 @@ export function createDshBridge(ctx) {
      * 每次 turn-stopping 把本回合最后一段 assistant 文本交给 onResult；不会等待 whenIdle，
      * 因而不受「主 agent 被连续 steer 拖住、永远不 idle」的影响。
      */
-    watchMain(agent, { onProgress, onResult } = {}) {
-      const attempts = [];
+    watchMain(agent: any, { onProgress, onResult }: any = {}) {
+      const attempts: string[] = [];
       let current = '';
       let disposed = false;
-      const disposers = [];
+      const disposers: any[] = [];
 
       const cleanup = () => {
         if (disposed) return;
         disposed = true;
         for (const dispose of disposers) {
-          try { if (typeof dispose === 'function') dispose(); } catch { /* 忽略 */ }
+          try {
+            if (typeof dispose === 'function') dispose();
+          } catch {
+            /* 忽略 */
+          }
         }
         disposers.length = 0;
       };
@@ -205,7 +229,11 @@ export function createDshBridge(ctx) {
           if (frame.type === 'start') {
             current = '';
             if (typeof onProgress === 'function') {
-              try { onProgress({ step: frame.step, turn: frame.turn, text: '' }); } catch { /* 忽略 */ }
+              try {
+                onProgress({ step: frame.step, turn: frame.turn, text: '' });
+              } catch {
+                /* 忽略 */
+              }
             }
             return;
           }
@@ -214,7 +242,11 @@ export function createDshBridge(ctx) {
             if (text !== '') {
               current += text;
               if (typeof onProgress === 'function') {
-                try { onProgress({ text: current }); } catch { /* 忽略 */ }
+                try {
+                  onProgress({ text: current });
+                } catch {
+                  /* 忽略 */
+                }
               }
             }
             return;
@@ -225,7 +257,9 @@ export function createDshBridge(ctx) {
           }
         });
         if (typeof offStream === 'function') disposers.push(offStream);
-      } catch { /* 忽略 */ }
+      } catch {
+        /* 忽略 */
+      }
 
       try {
         const offStop = agent.ctx.on('agent/turn-stopping', (payload) => {
@@ -235,17 +269,23 @@ export function createDshBridge(ctx) {
           current = '';
           if (text === '') return;
           if (typeof onResult === 'function') {
-            try { onResult(text, { turn: payload.turn, agentId: agent.id }); } catch { /* 忽略 */ }
+            try {
+              onResult(text, { turn: payload.turn, agentId: agent.id });
+            } catch {
+              /* 忽略 */
+            }
           }
         });
         if (typeof offStop === 'function') disposers.push(offStop);
-      } catch { /* 忽略 */ }
+      } catch {
+        /* 忽略 */
+      }
 
       return { dispose: cleanup };
     },
 
     /** 供外部（独立 subagent 追加）监听某个 agent 的一次回合。 */
-    watchTurn(agent, options = {}) {
+    watchTurn(agent: any, options: any = {}) {
       return watch(agent, options);
     },
   };
