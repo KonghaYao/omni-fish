@@ -282,6 +282,67 @@ window.__ModuleLoader__.load({
   animation: ofish-spin 36s linear infinite reverse;
 }
 
+/* 云雾层：多层径向云团 + 漂移/旋转/形变；状态驱动速度与颜色 */
+.ofish-orb-mist {
+  position: absolute; inset: -16%; border-radius: 50%; pointer-events: none;
+  z-index: 3; mix-blend-mode: screen;
+  filter: blur(16px);
+  opacity: var(--mist-opacity, .5);
+  transition: opacity .5s ease;
+  will-change: transform, opacity;
+}
+.ofish-orb-mist.is-1 {
+  background:
+    radial-gradient(ellipse 46% 30% at 30% 34%, var(--mist-c1, rgba(190,205,255,.55)), transparent 72%),
+    radial-gradient(ellipse 40% 26% at 68% 62%, var(--mist-c2, rgba(150,175,255,.45)), transparent 70%);
+  animation: ofish-mist-a var(--mist-a, 20s) ease-in-out infinite;
+}
+.ofish-orb-mist.is-2 {
+  background:
+    radial-gradient(ellipse 42% 28% at 62% 30%, var(--mist-c3, rgba(180,160,255,.45)), transparent 70%),
+    radial-gradient(ellipse 36% 24% at 34% 68%, var(--mist-c1, rgba(190,205,255,.5)), transparent 72%);
+  animation: ofish-mist-b var(--mist-b, 24s) ease-in-out infinite;
+}
+.ofish-orb-mist.is-3 {
+  background:
+    radial-gradient(ellipse 50% 30% at 50% 50%, var(--mist-c2, rgba(150,175,255,.4)), transparent 70%),
+    radial-gradient(ellipse 34% 24% at 76% 78%, var(--mist-c3, rgba(180,160,255,.4)), transparent 72%);
+  animation: ofish-mist-c var(--mist-c, 28s) ease-in-out infinite;
+}
+@keyframes ofish-mist-a {
+  0%,100% { transform: translate(0,0) scale(1) rotate(0deg); opacity: .82; }
+  33% { transform: translate(9%, 7%) scale(1.14) rotate(22deg); opacity: 1; }
+  66% { transform: translate(-7%, 9%) scale(.95) rotate(-16deg); opacity: .7; }
+}
+@keyframes ofish-mist-b {
+  0%,100% { transform: translate(0,0) scale(1.04) rotate(0deg); opacity: .78; }
+  50% { transform: translate(-11%, -7%) scale(1.18) rotate(-28deg); opacity: 1; }
+}
+@keyframes ofish-mist-c {
+  0%,100% { transform: translate(0,0) scale(.96) rotate(0deg); opacity: .75; }
+  50% { transform: translate(7%, -10%) scale(1.16) rotate(24deg); opacity: 1; }
+}
+/* 状态速度/颜色：idle 最慢冷色、listening 中速青蓝、speaking 最快暖色、thinking 紫快、connecting/queue 偏慢 */
+.ofish-orb-wrap[data-state="idle"] {
+  --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
+  --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
+}
+.ofish-orb-wrap[data-state="listening"] {
+  --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
+  --mist-c1: rgba(120,230,255,.58); --mist-c2: rgba(80,190,255,.48); --mist-c3: rgba(130,245,215,.46);
+}
+.ofish-orb-wrap[data-state="speaking"] {
+  --mist-a: 4s; --mist-b: 4.6s; --mist-c: 5.2s; --mist-opacity: .85;
+  --mist-c1: rgba(255,150,210,.68); --mist-c2: rgba(255,185,135,.55); --mist-c3: rgba(220,130,255,.55);
+}
+.ofish-orb-wrap[data-state="thinking"] {
+  --mist-a: 6s; --mist-b: 7s; --mist-c: 8s; --mist-opacity: .72;
+  --mist-c1: rgba(200,150,255,.6); --mist-c2: rgba(150,120,255,.55); --mist-c3: rgba(190,160,255,.5);
+}
+.ofish-orb-wrap[data-state="connecting"], .ofish-orb-wrap[data-state="queue"] {
+  --mist-a: 15s; --mist-b: 18s; --mist-c: 20s; --mist-opacity: .5;
+}
+
 /* ---- orb 状态特效 ---- */
 /* idle 未连接：暗淡、慢呼吸 */
 .ofish-orb-wrap[data-state="idle"] .ofish-orb {
@@ -706,7 +767,7 @@ window.__ModuleLoader__.load({
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ofish-orb-wrap, .ofish-orb, .ofish-orb::before, .ofish-orb-wave, .ofish-orb-blob,
+  .ofish-orb-wrap, .ofish-orb, .ofish-orb::before, .ofish-orb-wave, .ofish-orb-blob, .ofish-orb-mist,
   .ofish-orb-ripple, .ofish-orb-glow, .ofish-orb-ring,
   .ofish-dot.is-live, .ofish-spinner {
     animation: none !important;
@@ -1370,6 +1431,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ofish-orb-blob is-1' }),
             h('div', { className: 'ofish-orb-blob is-2' }),
             h('div', { className: 'ofish-orb-blob is-3' }),
+            h('div', { className: 'ofish-orb-mist is-1' }),
+            h('div', { className: 'ofish-orb-mist is-2' }),
+            h('div', { className: 'ofish-orb-mist is-3' }),
             h('div', { className: 'ofish-orb-wave' }),
           ),
         ),
