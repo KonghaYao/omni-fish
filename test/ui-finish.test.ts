@@ -572,3 +572,23 @@ describe('orb 实时音频分析（AnalyserNode / 音量 / 频率）', () => {
     ).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 5. 静音模式：左上角红色叉 + 声音图标，以及声音开关。
+// ---------------------------------------------------------------------------
+
+describe('静音模式指示', () => {
+  it('mutes omni playback through a master gain and renders a top-left red-X speaker badge', () => {
+    const text = sourceFile.text;
+    expect(text, '需要 soundMuted 状态').toContain('const [soundMuted, setSoundMuted] = useState(false);');
+    expect(text, '需要静音状态 ref 供音频链路读取').toContain('soundMutedRef.current');
+    expect(text, '播放链路需要 master gain').toContain('p.ctx.createGain()');
+    expect(text, '静音时把播放 gain 置 0').toMatch(/gain\.gain\.value = soundMutedRef\.current \? 0 : 1/);
+    expect(text, '需要有静音切换处理').toContain('const toggleSoundMuted');
+    expect(text, '左上角静音徽标').toContain("className: 'ofish-mute-badge'");
+    expect(text, '红色叉叠加在声音图标上').toContain("className: 'ofish-mute-badge-x'");
+    expect(text, '声音图标').toContain('iconSpeaker');
+    expect(text, '静音指示应位于 orb 左上角').toMatch(/\.ofish-mute-badge\s*\{[^}]*left:\s*2px/s);
+    expect(text, '静音控制按钮可切换').toContain("aria-label': soundMuted ? '取消静音' : '静音'");
+  });
+});

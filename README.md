@@ -18,6 +18,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。
+- **静音模式**：展开浮窗后可点圆球旁的「静音」按钮关闭 omni 的语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击徽标可取消静音。此模式只静音 omni 输出，麦克风仍可继续听你说话。
 - **清晰的界面**：顶部居中的 omni-fish 浮窗（可拖动到其他位置）。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒没有新的回应/动态则自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现；首次进入直接展开并显示设置页。摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
@@ -139,7 +140,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，点击顶部居中的 **omni-fish** 小圆球直接开始/结束通话，点圆球右上角的向上箭头展开消息/设置浮窗。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
-4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
+4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。展开浮窗后可用圆球旁的「静音」开关关闭 omni 语音输出，静音时左上角会显示红叉 + 声音图标。
 5. 浮窗主视图显示圆球与 omni 最新一条回复；最新用户/委派文本会作为浮窗外的一行字幕短暂出现（4 秒没有新的回应/动态则自动消失）；完整 transcript 与**任务列表**在「**消息详情**」卡片中。
 6. 任务入口按训练版 `delegate_task` 使用：直接提出需求即可，追加/换题时把完整要求写进 `message`；主 agent 完成后会调用 `omni_reply` 工具，把结果通过这次 `delegate_task` 的 tool_result 返回给 omni 转述（末尾带 `[task_id]`）。
    - 兼容路径：旧版「…，独立执行」与 `task_id` 追加仍可用，但不在训练版工具定义中。
