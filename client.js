@@ -197,6 +197,8 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-glow {
   position: absolute; inset: -20%; border-radius: 50%;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   background: radial-gradient(circle, rgba(124,104,255,.40) 0%, rgba(91,143,255,.20) 44%, rgba(91,143,255,0) 72%);
   filter: blur(18px); pointer-events: none; z-index: 0;
   opacity: .8; transition: opacity .4s ease, filter .4s ease;
@@ -204,6 +206,8 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-ring {
   position: absolute; inset: -10px; border-radius: 50%;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   border: 1px solid rgba(139,123,255,.22);
   filter: blur(1px); opacity: .7;
   pointer-events: none; z-index: 3;
@@ -212,12 +216,16 @@ window.__ModuleLoader__.load({
 /* 状态扩散波：只在 listening / speaking 时出现 */
 .ofish-orb-ripple {
   position: absolute; inset: -2%; border-radius: 50%; z-index: 0;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   border: 1.5px solid rgba(139,123,255,.45);
   opacity: 0; pointer-events: none;
 }
 .ofish-orb-ripple.is-second { animation-delay: .8s !important; }
 .ofish-orb {
   position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 1;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   isolation: isolate;
   background:
     radial-gradient(circle at 30% 24%, rgba(255,255,255,.86) 0%, rgba(255,255,255,.24) 24%, rgba(255,255,255,0) 52%),
@@ -235,6 +243,9 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb::before {
   content: ''; position: absolute; inset: -12%; z-index: 1;
+  border-radius: 50%;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   background: conic-gradient(from 210deg at 50% 50%,
     rgba(255,255,255,0) 0deg,
     rgba(255,255,255,.24) 70deg,
@@ -248,12 +259,16 @@ window.__ModuleLoader__.load({
 .ofish-orb::after {
   content: ''; position: absolute; left: 14%; top: 11%;
   width: 50%; height: 38%; border-radius: 50%; z-index: 4;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   background: radial-gradient(ellipse at 35% 35%, rgba(255,255,255,.62), rgba(255,255,255,.10) 58%, rgba(255,255,255,0) 74%);
   filter: blur(12px); transform: rotate(-18deg); pointer-events: none;
 }
 /* 内侧流动光团（Siri 风格） */
 .ofish-orb-blob {
   position: absolute; border-radius: 50%; pointer-events: none; z-index: 2;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   filter: blur(14px); mix-blend-mode: screen; opacity: .85;
   will-change: transform;
 }
@@ -274,6 +289,8 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-wave {
   position: absolute; inset: -6%; border-radius: 50%; z-index: 0;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   background:
     radial-gradient(ellipse at 28% 70%, rgba(255,255,255,.36) 0%, rgba(255,255,255,0) 46%),
     radial-gradient(ellipse at 74% 60%, rgba(125,108,255,.42) 0%, rgba(125,108,255,0) 50%),
@@ -285,6 +302,8 @@ window.__ModuleLoader__.load({
 /* 云雾层：多层径向云团 + 漂移/旋转/形变；状态驱动速度与颜色 */
 .ofish-orb-mist {
   position: absolute; inset: -16%; border-radius: 50%; pointer-events: none;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
   z-index: 3; mix-blend-mode: screen;
   filter: blur(16px);
   opacity: var(--mist-opacity, .5);
@@ -1427,7 +1446,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ofish-orb-ring', style: { clipPath: 'circle(closest-side at 50% 50%)' } }),
           h('div', { className: 'ofish-orb-ripple' }),
           h('div', { className: 'ofish-orb-ripple is-second' }),
-          h('div', { className: 'ofish-orb', style: { clipPath: 'circle(closest-side at 50% 50%)', borderRadius: '50%' } },
+          h('div', { className: 'ofish-orb', style: { clipPath: 'circle(50% at 50% 50%)', WebkitClipPath: 'circle(50% at 50% 50%)', borderRadius: '50%' } },
             h('div', { className: 'ofish-orb-blob is-1' }),
             h('div', { className: 'ofish-orb-blob is-2' }),
             h('div', { className: 'ofish-orb-blob is-3' }),
