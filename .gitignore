@@ -6,3 +6,4 @@ node_modules/
 .omni-memory.json
 
 .omni-voices/
+.omni-outbox.json

@@ -12,7 +12,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
   - 默认（主任务）：`delegate_task` 把需求「插话」进 DSH 主 agent 当前会话执行，可随时增量追加要求。
   - 独立任务：在 `message` 里写明「**独立执行**」，会调起主 agent 的一个 **subagent** 独立运行；可同时开多个。
   - 带 `task_id` 再次调用即可把**追加/修改词**加到已有任务上。
-- **工具回复结果**：无论主任务还是独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。
+- **工具回复结果**：无论主任务还是独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。若 omni 当时未连接（或纯语音会话发不了 standalone），回复会进入持久 MQ（`.omni-outbox.json`），等新会话建立后按入队顺序一次性补发。
 - **可选择声音**：设置页可切换 `refAudioLang`（`zh` / `en` 预设音色），也可配置 `voiceRef`（16kHz 单声道 PCM16 WAV 参考音频，作为 `session.init.tts_prompt_audio` 发送）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。

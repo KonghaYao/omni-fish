@@ -4,6 +4,10 @@
  * 注册一个「omni-fish」tab（对齐 ui-sidebar-browser 的两阶段模式），
  * 面板提供：顶部栏 / 对话 tab（CSS orb + 状态 + transcript 空态）/ 底部通话栏 / 设置 tab。
  * 已接入：麦克风采集（16kHz PCM16 → WS）、摄像头 1fps JPEG（WS）、omni 24kHz 语音播放。
+ *
+ * orb 的 WebGL 玻璃球与极光丝带实现移植自 Wensity UI 的 Siri Orb 组件
+ * （https://ui.wensity.com/live-preview/siri-orb，页面标记 access: pro）。
+ * 按用户要求直接采用该实现；授权/许可请自行确认（需持有 Wensity Pro license）。
  */
 window.__ModuleLoader__.load({
   id: '@konghaoyao/omni-fish',
@@ -195,56 +199,29 @@ window.__ModuleLoader__.load({
   position: relative;
   width: clamp(136px, 38%, 188px);
   aspect-ratio: 1 / 1; flex-shrink: 0;
-  animation: ofish-float 7s ease-in-out infinite;
   transition: filter .5s ease;
 }
 .ofish-orb-wrap.is-clickable { cursor: pointer; transition: filter .25s ease; user-select: none; }
 .ofish-orb-wrap.is-clickable:hover { filter: drop-shadow(0 10px 26px rgba(111,91,255,.26)) brightness(1.03); }
 .ofish-orb-wrap.is-clickable:active { filter: brightness(.97); }
 .ofish-orb-wrap:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 6px; border-radius: 50%; }
-.ofish-orb-glow {
-  position: absolute; inset: -20%; border-radius: 50%;
-  -webkit-clip-path: circle(50% at 50% 50%);
-  clip-path: circle(50% at 50% 50%);
-  background: radial-gradient(circle, rgba(150,158,190,.36) 0%, rgba(150,158,190,.16) 44%, rgba(150,158,190,0) 72%);
-  filter: blur(18px); pointer-events: none; z-index: 0;
-  opacity: .8; transition: opacity .4s ease, filter .4s ease;
-  animation: ofish-glow-breathe 6.5s ease-in-out infinite;
-}
-.ofish-orb-ring {
-  position: absolute; inset: -10px; border-radius: 50%;
-  -webkit-clip-path: circle(50% at 50% 50%);
-  clip-path: circle(50% at 50% 50%);
-  border: 1px solid rgba(160,168,190,.42);
-  filter: blur(1px); opacity: .7;
-  pointer-events: none; z-index: 3;
-  transition: border-color .4s ease, box-shadow .4s ease, opacity .4s ease;
-}
-/* 状态扩散波：只在 listening / speaking 时出现 */
-.ofish-orb-ripple {
-  position: absolute; inset: -2%; border-radius: 50%; z-index: 0;
-  -webkit-clip-path: circle(50% at 50% 50%);
-  clip-path: circle(50% at 50% 50%);
-  border: 1.5px solid rgba(139,123,255,.45);
-  opacity: 0; pointer-events: none;
-}
-.ofish-orb-ripple.is-second { animation-delay: .8s !important; }
 .ofish-orb {
   position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 1;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
   isolation: isolate;
-  /* 球体底色/明暗/高光/反光/银边全部在 canvas 中绘制；CSS 只保留圆形裁切与外圈柔和阴影 */
-  box-shadow: 0 24px 52px rgba(70,80,110,.26), 0 3px 12px rgba(70,80,110,.14);
-  animation: ofish-breathe 6s ease-in-out infinite;
-  transition: filter .5s ease, opacity .5s ease;
+  /* 球体与丝带由 WebGL shader（或回退的 Canvas2D）绘制；CSS 只负责圆形裁切 */
 }
-/* Canvas 极光丝带层（内部画面由 JS 绘制） */
-.ofish-orb-canvas {
-  position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 2;
-  border-radius: 50%;
+/* Canvas/WebGL 画面层（整个球体由 JS 绘制） */
+.ofish-orb-canvas-host {
+  position: absolute; inset: 0; z-index: 2; border-radius: 50%; overflow: hidden;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
+  pointer-events: none;
+}
+.ofish-orb-canvas {
+  position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; display: block;
+  transform: translate(-50%, -50%);
   pointer-events: none;
 }
 /* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
@@ -358,85 +335,6 @@ window.__ModuleLoader__.load({
   --aur-a: #d3bfff; --aur-b: #e2cfff; --aur-c: #b7b7ff; --aur-d: #cfd9ff; --aur-e: #c2ccff; --aur-f: #e8d9e8; --aur-g: #f2e9f2;
   --aurora-opacity: .75;
 }
-
-/* ---- orb 状态特效 ---- */
-/* idle 未连接：暗淡、慢呼吸 */
-.ofish-orb-wrap[data-state="idle"] .ofish-orb {
-  opacity: .97;
-  animation: ofish-breathe 9s ease-in-out infinite;
-  box-shadow: 0 16px 38px rgba(70,80,110,.18);
-}
-.ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
-.ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
-.ofish-orb-wrap[data-state="idle"] .ofish-orb-blob { opacity: var(--aurora-opacity, .96); animation-duration: 16s; filter: blur(3px); }
-
-/* connecting / queue 等待 */
-.ofish-orb-wrap[data-state="connecting"] .ofish-orb,
-.ofish-orb-wrap[data-state="queue"] .ofish-orb { animation: ofish-wait-pulse 2.6s ease-in-out infinite; }
-.ofish-orb-wrap[data-state="connecting"] .ofish-orb-glow,
-.ofish-orb-wrap[data-state="queue"] .ofish-orb-glow { animation-duration: 3.4s; opacity: .9; }
-.ofish-orb-wrap[data-state="connecting"] .ofish-orb-ring,
-.ofish-orb-wrap[data-state="queue"] .ofish-orb-ring { border-color: rgba(139,123,255,.38); opacity: .85; }
-
-/* listening 聆听：声纳扩散 */
-.ofish-orb-wrap[data-state="listening"] .ofish-orb { animation: ofish-breathe 4.2s ease-in-out infinite; }
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-ripple {
-  border-color: rgba(120,150,255,.5);
-  animation: ofish-ripple 2.6s ease-out infinite;
-}
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-ring {
-  border-color: rgba(120,150,255,.42);
-  box-shadow: 0 0 0 10px rgba(111,91,255,.06);
-  opacity: .95;
-}
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-glow { animation-duration: 4s; opacity: .95; }
-
-/* thinking (running-agent) 思考：涡流加速 */
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb {
-  animation: ofish-think 1.8s ease-in-out infinite;
-  filter: saturate(1.15) brightness(1.04);
-}
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb::before { animation: ofish-spin 3.2s linear infinite; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-wave { animation: ofish-spin 5s linear infinite reverse; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-blob.is-1 { animation-duration: 3.6s; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-blob.is-2 { animation-duration: 4.2s; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-blob.is-3 { animation-duration: 4.8s; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-glow { opacity: 1; animation: ofish-glow-think 1.8s ease-in-out infinite; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-ring {
-  border-color: rgba(139,123,255,.55);
-  box-shadow: 0 0 0 14px rgba(111,91,255,.09);
-  opacity: 1;
-}
-
-/* speaking 正在说话：最强脉动 + 声波圈 */
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb {
-  animation: ofish-speak .72s ease-in-out infinite;
-  filter: saturate(1.15) brightness(1.04);
-}
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-ripple {
-  border-color: rgba(190,130,255,.62);
-  animation: ofish-ripple 1.5s ease-out infinite;
-}
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-ripple.is-second { animation-delay: .5s !important; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-glow { opacity: 1; filter: blur(22px); animation: ofish-glow-speak 1.4s ease-in-out infinite; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-ring {
-  border-color: rgba(180,140,255,.65);
-  box-shadow: 0 0 0 14px rgba(111,91,255,.10), 0 0 28px rgba(139,123,255,.28);
-  opacity: 1;
-}
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb::before { animation: ofish-spin 6s linear infinite; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-wave { animation: ofish-spin 8s linear infinite reverse; }
-
-/* 极光丝带状态速度：listening 中速、speaking 最快、thinking 较快 */
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-1 { animation-duration: 7s; }
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-2 { animation-duration: 8s; }
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-3 { animation-duration: 9s; }
-.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-4 { animation-duration: 6s; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-1 { animation-duration: 3.6s; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-2 { animation-duration: 4.2s; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-3 { animation-duration: 4.8s; }
-.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-4 { animation-duration: 3.3s; }
-.ofish-orb-wrap[data-state="thinking"] .ofish-orb-blob.is-4 { animation-duration: 4s; }
 
 .ofish-status {
   display: inline-flex; align-items: center; gap: 7px;
@@ -1054,44 +952,648 @@ window.__ModuleLoader__.load({
       ctx.restore();
     }
 
+    // ---- orb 渲染器：移植 Wensity UI 的 Siri Orb WebGL 实现 ----
+    // 来源：Wensity UI — Siri Orb (https://ui.wensity.com/live-preview/siri-orb)。
+    // 该组件在页面上标记为 access: pro；此处按用户要求直接移植其 shader 与初始化逻辑。
+    // 许可与授权由使用者自行确认（需持有 Wensity Pro license 后再使用/分发）。
+    // 适配点仅限：尺寸改为跟随 .ofish-orb 容器、状态映射为 speed/intensity/hue/length、
+    // WebGL 不可用或上下文恢复失败时回退到本插件原有的 Canvas2D orb。
+    const ORB_PROPS = {
+      idle: { speed: 0.55, intensity: 0.98, hue: 0, length: 0.92 },
+      listening: { speed: 1.15, intensity: 1.02, hue: -75, length: 0.95 },
+      speaking: { speed: 2.2, intensity: 1.25, hue: 35, length: 1.0 },
+      thinking: { speed: 1.5, intensity: 1.08, hue: 110, length: 0.95 },
+      connecting: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
+      queue: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
+    };
+
+    const ORB_GL_VERT = `
+attribute vec2 a_pos;
+void main() {
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`;
+
+    // 以下片元 shader 原样取自 Wensity Siri Orb 组件（仅将 PAD 常量替换为字面量 1.040）。
+    const ORB_GL_FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform float u_intensity;
+uniform float u_hue;
+uniform float u_span;
+/** 0 = smoked glass on a dark page, 1 = clear glass on a light one. */
+uniform float u_light;
+
+const float PAD = 1.040;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.6;
+  for (int i = 0; i < 3; i++) {
+    v += a * noise(p);
+    p *= 2.0;
+    a *= 0.5;
+  }
+  return v;
+}
+
+/** Unit-height gaussian — the shape of one spectral lobe. */
+float lobe(float x, float w) {
+  float t = x / w;
+  return exp(-t * t);
+}
+
+/**
+ * Spectrum carried along the upper sheet: a cool white tip, a short blowout at
+ * the crest, then gold → amber → orange → ember.
+ *
+ * White is deliberately confined to a narrow stretch around the crest. Let it
+ * run long and the whole sheet turns pastel — the saturated stops are what
+ * carry the character.
+ */
+vec3 warmRamp(float s) {
+  vec3 c = vec3(0.72, 0.80, 1.00);
+  c = mix(c, vec3(1.00, 1.00, 1.00), smoothstep(0.02, 0.12, s));
+  c = mix(c, vec3(1.00, 0.92, 0.45), smoothstep(0.28, 0.44, s));
+  c = mix(c, vec3(1.00, 0.72, 0.10), smoothstep(0.44, 0.62, s));
+  c = mix(c, vec3(1.00, 0.40, 0.03), smoothstep(0.62, 0.80, s));
+  c = mix(c, vec3(0.92, 0.12, 0.02), smoothstep(0.80, 0.97, s));
+  return c;
+}
+
+/**
+ * Middle strand: magenta at the left, running through violet and cyan out to
+ * emerald. Routing the hue the "short way" round — magenta → blue → cyan →
+ * green — keeps every stop saturated; interpolating magenta straight to green
+ * would pass through grey.
+ */
+vec3 midRamp(float s) {
+  vec3 c = vec3(1.00, 0.95, 0.98);
+  c = mix(c, vec3(1.00, 0.14, 0.72), smoothstep(0.02, 0.14, s));
+  c = mix(c, vec3(0.52, 0.18, 1.00), smoothstep(0.22, 0.42, s));
+  c = mix(c, vec3(0.10, 0.62, 1.00), smoothstep(0.42, 0.62, s));
+  c = mix(c, vec3(0.20, 0.98, 0.45), smoothstep(0.62, 0.82, s));
+  c = mix(c, vec3(0.65, 1.00, 0.35), smoothstep(0.82, 0.98, s));
+  return c;
+}
+
+/**
+ * Bottom strand: red at the left, deepening through crimson and violet into
+ * the cobalt mass that dominates the right half.
+ */
+vec3 coolRamp(float s) {
+  vec3 c = vec3(1.00, 0.70, 0.80);
+  c = mix(c, vec3(1.00, 0.10, 0.14), smoothstep(0.02, 0.18, s));
+  c = mix(c, vec3(0.80, 0.06, 0.42), smoothstep(0.28, 0.44, s));
+  c = mix(c, vec3(0.32, 0.12, 1.00), smoothstep(0.38, 0.56, s));
+  c = mix(c, vec3(0.04, 0.34, 1.00), smoothstep(0.56, 0.78, s));
+  c = mix(c, vec3(0.02, 0.62, 1.00), smoothstep(0.78, 0.98, s));
+  return c;
+}
+
+/**
+ * Push chroma back after the tone-map knee. Compressing three channels toward
+ * 1.0 desaturates by construction, so saturated input lands grey without this.
+ * Neutrals are unaffected, so the white pinches stay white.
+ */
+vec3 revive(vec3 c, float k) {
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return max(mix(vec3(l), c, k), 0.0);
+}
+
+float maxc(vec3 c) {
+  return max(c.r, max(c.g, c.b));
+}
+
+/** Rodrigues rotation about the RGB grey axis. */
+vec3 hueRotate(vec3 c, float a) {
+  vec3 k = vec3(0.57735027);
+  float cs = cos(a);
+  float sn = sin(a);
+  return c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs);
+}
+
+void main() {
+  // |p| == 1 at the sphere rim; the canvas reaches a hair past that for AA.
+  vec2 p = (gl_FragCoord.xy / u_resolution.xy * 2.0 - 1.0) * PAD;
+  float r = length(p);
+  float t = u_time;
+
+  float inside = smoothstep(1.0, 0.988, r);
+  float rc = min(r, 1.0);
+  float z = sqrt(max(0.0, 1.0 - rc * rc));
+
+  // Refraction through solid glass: the interior image compresses toward the
+  // rim, so sample progressively farther out as the surface turns away. The
+  // squared falloff keeps the middle undistorted and bends only the edges.
+  vec2 q = p * (1.0 + 0.55 * pow(1.0 - z, 2.0));
+
+  // The whole ribbon tips slowly rather than staying pinned to the horizon.
+  float ang = 0.16 * sin(t * 0.29) + 0.07 * sin(t * 0.71 + 2.0);
+  mat2 tip = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
+  q = tip * q;
+
+  // Longitude has to come off the *unrefracted* position. Refraction pushes
+  // |q.x| past 1 well before the silhouette, so feeding q.x to asin flatlines
+  // it across a whole annulus — every pixel out there resolves to the same
+  // longitude and the ribbon smears into hard radial streaks. |p| <= 1 inside
+  // the sphere, so pr.x is always a valid sine. The 0.985 caps the derivative
+  // at the very edge, where asin would otherwise compress the ramp to
+  // sub-pixel frequencies and alias.
+  vec2 pr = tip * p;
+  float lon = asin(clamp(pr.x * 0.985, -1.0, 1.0)) / 1.5707963;
+
+  // A slow global sway, so the strands are never pinned to the horizon.
+  float sway = 0.055 * sin(lon * 1.7 + t * 0.55)
+             + (fbm(vec2(lon * 1.4 + t * 0.19, t * 0.13)) - 0.5) * 0.055;
+  float d = q.y - sway;
+
+  // Translucent strands crossing inside a lens-shaped envelope.
+  //
+  // The important bit: each sheet carries its spectrum *along* its length, not
+  // across it, and each has a hard bright leading edge. A spectrum stacked
+  // across the band gives a flat rainbow stripe; running it lengthways with a
+  // crisp edge is what makes them read as folded sheets of light.
+  // Longitude, not flat screen x. Measuring along the sphere's surface is what
+  // makes the strands wrap the glass and bunch toward the rim the way a band
+  // painted on a ball does — and it is what lets the lens grow past the
+  // silhouette instead of running off the side of a flat disc.
+  float u = clamp(lon / max(u_span, 0.05), -1.0, 1.0);
+  float taper = pow(max(0.0, 1.0 - u * u), 0.45);
+  float s = u * 0.5 + 0.5; // 0 → 1 along the lens, drives all three ramps
+
+  // A band on a sphere foreshortens as the surface turns away, so tighten the
+  // strands toward the rim rather than letting them stay full height.
+  float fore = mix(1.0, 0.62, 1.0 - z);
+
+  // Motion. A single travelling sine slides the whole form as one rigid shape;
+  // three incommensurate waves make the crossings migrate along the lens
+  // instead, so it never repeats and never reads as a loop.
+  float wA = sin(u * 2.10 + t * 0.44);
+  float wB = sin(u * 1.55 - t * 0.31 + 2.1);
+  float wC = sin(u * 2.70 + t * 0.57 + 4.3);
+
+  // The lens breathes — separation and thickness swell and settle on their own
+  // slow cycles, so it looks alive rather than scrolling. The swing is kept
+  // shallow on purpose: let separation fall below strand thickness and all
+  // three collapse into one pale smear.
+  float breathe = 0.90 + 0.10 * sin(t * 0.23);
+  float amp = 0.250 * taper * breathe * fore;
+  float h = (0.150 * taper + 0.018) * (0.94 + 0.09 * sin(t * 0.31 + 1.2)) * fore;
+
+  // Hues drift slowly along the ribbon on top of the geometry.
+  float sD = clamp(s + 0.06 * sin(t * 0.19), 0.0, 1.0);
+
+  // Three strands, not two. Read top to bottom the reference stacks white /
+  // magenta / red at the left tip and orange / emerald / blue at the right —
+  // that middle strand is the only thing that can put green in the lens, and
+  // without it the whole form is missing a third of its color.
+  //
+  // The outer two mirror the same primary wave so they genuinely cross, but
+  // each carries a different secondary so they never move in lockstep.
+  float dW = d - amp * (1.00 * wA + 0.24 * wB);
+  float dM = d + amp * 0.22 * wC;
+  float dC = d + amp * (1.00 * wA + 0.22 * wC);
+
+  // The blue strand carries the mass, the warm one is a thin crisp crest, and
+  // the middle stays narrow — widen the middle and it swamps the pinch where
+  // all three coincide and the lens washes out pastel.
+  float hW = h * 0.80;
+  float hM = h * 0.85;
+  float hC = h * 1.25;
+
+  float bodyW = lobe(dW, hW);
+  float edgeW = lobe(dW - hW * 0.70, hW * 0.26);
+  float bodyM = lobe(dM, hM);
+  float edgeM = lobe(dM - hM * 0.62, hM * 0.30);
+  float bodyC = lobe(dC, hC);
+  float edgeC = lobe(dC - hC * 0.70, hC * 0.28);
+
+  // Bloom: a far wider, dimmer copy of each strand. Light inside glass
+  // scatters, so without this the strands read as hard-edged decals pasted on
+  // the shell rather than something luminous suspended in it.
+  float glowW = lobe(dW, hW * 2.2);
+  float glowM = lobe(dM, hM * 2.2);
+  float glowC = lobe(dC, hC * 2.2);
+
+  float caustic = 0.80 + 0.40 * fbm(vec2(q.x * 2.3 - t * 0.31, 3.7));
+  vec3 spectrum =
+      warmRamp(sD) * (bodyW * 0.95 + edgeW * 1.45)
+    + midRamp(sD)  * (bodyM * 0.60 + edgeM * 0.95)
+    + coolRamp(sD) * (bodyC * 1.00 + edgeC * 1.25);
+  spectrum *= caustic * 1.60 * pow(taper, 0.35);
+  spectrum = hueRotate(spectrum * u_intensity, u_hue);
+
+  // Filmic knee, then chroma restored. Lower exposure keeps the blowout to the
+  // crossings only; the revive pass puts back the saturation the knee costs.
+  vec3 ribbon = revive(1.0 - exp(-max(spectrum, 0.0) * 0.85), 1.45);
+
+  // Bloom is added *after* the knee, never through it. Fed into the tone map
+  // it would push the cores to saturation and flatten every color; layered on
+  // top it stays a halo and the strands keep their edges.
+  vec3 halo =
+      warmRamp(sD) * glowW * 0.12
+    + midRamp(sD)  * glowM * 0.07
+    + coolRamp(sD) * glowC * 0.12;
+  halo += vec3(0.30, 0.34, 0.55) * lobe(d, 0.34) * 0.035;
+  ribbon += hueRotate(halo * pow(taper, 0.35) * u_intensity, u_hue);
+
+  // ── glass shell ──────────────────────────────────────────────────────────
+  // Shaded off a real sphere normal rather than painted rims: the tight
+  // Blinn glint plus a fresnel-weighted environment is what separates polished
+  // glass from a matte ball with a gradient on it.
+  vec3 n = vec3(p.x, p.y, z);
+  vec2 nd = p / max(r, 1e-4);
+  // Tight exponent on purpose: a broad fresnel wash turns the shell into a
+  // grey donut. The rim should be dark, with the arcs doing the lighting.
+  float fres = pow(1.0 - z, 6.5);
+  // The light-mode shell wants the opposite: a broad, soft thickening toward
+  // the rim. On white, a tight rim reads as a drawn outline rather than glass,
+  // and the gradient across the whole ball is what gives it volume.
+  float fresL = pow(1.0 - z, 2.4);
+
+  // A glass ball reflects the dark above it and gathers light in its belly, so
+  // the crown stays near-black while the lower hemisphere lifts to silver.
+  // Having this the right way up is most of what sells it as a sphere of glass
+  // rather than a flat disc with a rim on it.
+  vec3 env = mix(
+    vec3(0.010, 0.012, 0.018),
+    vec3(0.26, 0.29, 0.38),
+    smoothstep(0.45, -0.95, n.y)
+  );
+
+  // Crisp specular arcs riding just inside the rim. This is the single
+  // strongest "this is glass" cue and the one a soft blob highlight never
+  // delivers — the reflection of a studio strip has edges.
+  // Both the radial band and the angular masks stay narrow — widen either and
+  // the whole circumference lights up as a grey bubble outline.
+  float shell = lobe(r - 0.945, 0.022);
+  float arcTop = smoothstep(0.62, 1.0, dot(nd, normalize(vec2(-0.42, 0.91))));
+  float arcLow = smoothstep(0.70, 1.0, dot(nd, normalize(vec2(0.22, -0.97))));
+  float arcs = shell * (arcTop * arcTop + 0.45 * arcLow * arcLow);
+
+  // Barely-there outline so the silhouette reads against pure black without
+  // drawing a ring.
+  float outline = lobe(r - 0.990, 0.010);
+
+  // Light that made it through the glass and pools along the lower rim — the
+  // give-away that the sphere is filled rather than hollow.
+  float pool = smoothstep(0.78, 1.0, r) * smoothstep(0.15, -0.95, n.y);
+
+  // Broad silver lift through the whole lower hemisphere, not just its rim.
+  float belly = smoothstep(0.10, -0.95, n.y) * smoothstep(1.04, 0.35, r);
+
+  // Light that passed through the strands and pooled in the glass beneath
+  // them, carrying their color down with it.
+  vec3 transmit = (warmRamp(s) + midRamp(s) + coolRamp(s)) * 0.3333;
+  float seep = smoothstep(-0.02, -0.70, d) * smoothstep(1.02, 0.40, r) * taper;
+
+  vec3 bodyDark =
+      vec3(0.010, 0.011, 0.017)
+    + env * fres * 0.30
+    + vec3(0.15, 0.17, 0.23) * belly * 0.55
+    + transmit * seep * 0.13
+    + vec3(0.26, 0.30, 0.40) * pool * 0.18
+    + vec3(0.96, 0.97, 1.00) * arcs * 1.15
+    + vec3(0.34, 0.38, 0.50) * outline * 0.14;
+
+  // Clear glass in a bright room. The same geometry drives it, but the terms
+  // mostly *subtract*: on a near-white body, shading is what describes the
+  // sphere, and the one thing still added is the studio glint.
+  vec3 bodyLight =
+      vec3(0.965, 0.970, 0.985)
+    - vec3(0.30, 0.29, 0.26) * fresL * 0.62
+    - vec3(0.10, 0.11, 0.14) * (1.0 - belly) * 0.16
+    + transmit * seep * 0.22
+    - vec3(0.16, 0.17, 0.22) * pool * 0.22
+    + vec3(1.00, 1.00, 1.00) * arcs * 0.60
+    - vec3(0.30, 0.32, 0.40) * outline * 0.30;
+
+  // The ribbon is light trapped inside the glass, so it never crosses the
+  // silhouette — it dims as it approaches the rim instead of spilling past it.
+  // Above length 1 the taper never reaches zero, so without this the strands
+  // arrive at the silhouette still bright and get hard-clipped by the mask —
+  // which reads as a glitch. Fade them into the rim instead, tight enough that
+  // shorter lengths keep their full reach.
+  float contain = inside * smoothstep(1.0, 0.90, r)
+                * mix(0.35, 1.0, smoothstep(1.0, 0.74, r));
+
+  // Light mode composites rather than adds. Coverage comes from the ribbon's
+  // own brightness and the colour is renormalised to full value first, so the
+  // dim bloom lays down a faint saturated wash instead of a grey film — the
+  // same thing adding it would do on black, just the other way up.
+  float cover = clamp(maxc(ribbon), 0.0, 1.0);
+  vec3 tint = ribbon / max(cover, 1e-3);
+
+  vec3 shaded = mix(
+    bodyDark + ribbon * contain,
+    mix(bodyLight, tint, cover * contain),
+    u_light
+  );
+
+  gl_FragColor = vec4(shaded * inside, inside);
+}
+`;
+
+    function startOrbWebGL(canvas, host, stateRef, onFail) {
+      const glOptions = { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true };
+      let gl = null;
+      try {
+        gl = canvas.getContext('webgl', glOptions) || canvas.getContext('experimental-webgl', glOptions);
+      } catch { gl = null; }
+      if (!gl || gl.isContextLost()) return null;
+
+      const compile = (type, source) => {
+        const shader = gl.createShader(type);
+        if (!shader) return null;
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          gl.deleteShader(shader);
+          return null;
+        }
+        return shader;
+      };
+      const quad = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+      let program = null;
+      let buffer = null;
+      let u = null;
+
+      const applyState = () => {
+        if (!program || !buffer) return;
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+        const aPos = gl.getAttribLocation(program, 'a_pos');
+        gl.enableVertexAttribArray(aPos);
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.clearColor(0, 0, 0, 0);
+      };
+
+      const initGL = () => {
+        const vs = compile(gl.VERTEX_SHADER, ORB_GL_VERT);
+        const fs = compile(gl.FRAGMENT_SHADER, ORB_GL_FRAG);
+        if (!vs || !fs) {
+          if (vs) gl.deleteShader(vs);
+          if (fs) gl.deleteShader(fs);
+          return false;
+        }
+        const prog = gl.createProgram();
+        if (!prog) {
+          gl.deleteShader(vs);
+          gl.deleteShader(fs);
+          return false;
+        }
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          gl.deleteProgram(prog);
+          return false;
+        }
+        const buf = gl.createBuffer();
+        if (!buf) {
+          gl.deleteProgram(prog);
+          return false;
+        }
+        program = prog;
+        buffer = buf;
+        u = {
+          uResolution: gl.getUniformLocation(program, 'u_resolution'),
+          uTime: gl.getUniformLocation(program, 'u_time'),
+          uIntensity: gl.getUniformLocation(program, 'u_intensity'),
+          uHue: gl.getUniformLocation(program, 'u_hue'),
+          uSpan: gl.getUniformLocation(program, 'u_span'),
+          uLight: gl.getUniformLocation(program, 'u_light'),
+        };
+        applyState();
+        return true;
+      };
+
+      let isDark = document.documentElement.classList.contains('dark');
+      const themeObserver = new MutationObserver(() => {
+        isDark = document.documentElement.classList.contains('dark');
+      });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let size = 0;
+      const measure = () => {
+        const rect = host.getBoundingClientRect();
+        const next = Math.max(1, Math.round(rect.width || host.clientWidth || 1));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const display = Math.max(1, Math.round(next * 1.04));
+        const pixels = Math.max(1, Math.round(next * dpr));
+        if (canvas.style.width !== display + 'px') {
+          canvas.style.width = display + 'px';
+          canvas.style.height = display + 'px';
+        }
+        if (canvas.width !== pixels || canvas.height !== pixels) {
+          canvas.width = pixels;
+          canvas.height = pixels;
+        }
+        const changed = next !== size;
+        size = next;
+        if (changed) applyState();
+        gl.viewport(0, 0, pixels, pixels);
+      };
+
+      measure();
+      if (!initGL()) return null;
+
+      let raf = 0;
+      let running = false;
+      let disposed = false;
+      let lost = false;
+      let phase = 0;
+      let lastNow = 0;
+
+      const draw = () => {
+        if (disposed || lost || !program || gl.isContextLost()) return;
+        const props = ORB_PROPS[stateRef.current || 'idle'] || ORB_PROPS.idle;
+        gl.useProgram(program);
+        gl.uniform2f(u.uResolution, canvas.width, canvas.width);
+        gl.uniform1f(u.uIntensity, Math.max(0, props.intensity));
+        gl.uniform1f(u.uHue, props.hue * Math.PI / 180);
+        gl.uniform1f(u.uSpan, Math.max(0.05, props.length));
+        gl.uniform1f(u.uLight, isDark ? 0 : 1);
+        gl.uniform1f(u.uTime, reduceMotion ? 0 : phase);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      };
+
+      const tick = (now) => {
+        if (disposed) return;
+        raf = 0;
+        if (!running || lost) return;
+        const props = ORB_PROPS[stateRef.current || 'idle'] || ORB_PROPS.idle;
+        const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+        lastNow = now;
+        phase += dt * (props.speed || 1);
+        draw();
+        if (running && !reduceMotion) raf = requestAnimationFrame(tick);
+      };
+
+      const start = () => {
+        if (disposed || running || reduceMotion || lost || document.hidden) return;
+        running = true;
+        lastNow = performance.now();
+        raf = requestAnimationFrame(tick);
+      };
+      const stop = () => {
+        running = false;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      };
+      const onVisibility = () => {
+        if (document.visibilityState === 'hidden') stop();
+        else if (!running && !reduceMotion) {
+          lastNow = performance.now();
+          running = true;
+          raf = requestAnimationFrame(tick);
+        }
+      };
+      const onContextLost = (event) => {
+        event.preventDefault();
+        lost = true;
+        stop();
+      };
+      const onContextRestored = () => {
+        lost = false;
+        if (initGL()) {
+          measure();
+          start();
+        } else if (typeof onFail === 'function') {
+          onFail();
+        }
+      };
+
+      document.addEventListener('visibilitychange', onVisibility);
+      canvas.addEventListener('webglcontextlost', onContextLost);
+      canvas.addEventListener('webglcontextrestored', onContextRestored);
+
+      const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+      if (resizeObserver) resizeObserver.observe(host);
+
+      if (reduceMotion) draw();
+      else start();
+
+      return () => {
+        disposed = true;
+        stop();
+        if (resizeObserver) resizeObserver.disconnect();
+        themeObserver.disconnect();
+        document.removeEventListener('visibilitychange', onVisibility);
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
+        try {
+          if (!gl.isContextLost() && program && buffer) {
+            gl.deleteBuffer(buffer);
+            gl.deleteProgram(program);
+          }
+        } catch { /* 忽略 */ }
+      };
+    }
+
+    function startOrbCanvas2d(canvas, stateRef) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      let raf = 0;
+      let disposed = false;
+      const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+      const resize = () => {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width) return;
+        const size = Math.max(1, Math.round(rect.width * dpr));
+        if (canvas.width !== size || canvas.height !== size) {
+          canvas.width = size;
+          canvas.height = size;
+        }
+      };
+      resize();
+      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+      if (observer) observer.observe(canvas);
+      const reduce = typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const tick = (now) => {
+        if (disposed) return;
+        drawOrbCanvas(canvas, ctx, (now - start) / 1000, stateRef.current || 'idle');
+        raf = requestAnimationFrame(tick);
+      };
+      if (reduce) drawOrbCanvas(canvas, ctx, 0, stateRef.current || 'idle');
+      else raf = requestAnimationFrame(tick);
+      return () => {
+        disposed = true;
+        if (raf) cancelAnimationFrame(raf);
+        if (observer) observer.disconnect();
+      };
+    }
+
     function OrbCanvas({ state }) {
       const ref = useRef(null);
       const stateRef = useRef(state);
       stateRef.current = state;
       useEffect(() => {
-        const canvas = ref.current;
-        if (!canvas) return undefined;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return undefined;
-        let raf = 0;
+        const host = ref.current;
+        if (!host) return undefined;
         let disposed = false;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const resize = () => {
-          const rect = canvas.getBoundingClientRect();
-          if (!rect.width) return;
-          const size = Math.max(1, Math.round(rect.width * dpr));
-          if (canvas.width !== size) { canvas.width = size; canvas.height = size; }
+        let glDispose = null;
+        let fbDispose = null;
+        let glCanvas = null;
+        let fbCanvas = null;
+        const removeChildren = () => { while (host.firstChild) host.removeChild(host.firstChild); };
+        const fallbackTo2D = () => {
+          if (disposed || fbCanvas) return;
+          if (glDispose) { try { glDispose(); } catch { /* 忽略 */ } glDispose = null; }
+          if (glCanvas) { try { host.removeChild(glCanvas); } catch { /* 忽略 */ } glCanvas = null; }
+          fbCanvas = document.createElement('canvas');
+          fbCanvas.className = 'ofish-orb-canvas';
+          fbCanvas.setAttribute('aria-hidden', 'true');
+          host.appendChild(fbCanvas);
+          fbDispose = startOrbCanvas2d(fbCanvas, stateRef);
+          if (!fbDispose) { try { host.removeChild(fbCanvas); } catch { /* 忽略 */ } fbCanvas = null; }
         };
-        resize();
-        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
-        if (observer) observer.observe(canvas);
-        const reduceMotion = typeof window.matchMedia === 'function'
-          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        const tick = (now) => {
-          if (disposed) return;
-          drawOrbCanvas(canvas, ctx, (now - start) / 1000, stateRef.current || 'idle');
-          raf = requestAnimationFrame(tick);
-        };
-        if (reduceMotion) drawOrbCanvas(canvas, ctx, 0, stateRef.current || 'idle');
-        else raf = requestAnimationFrame(tick);
+        glCanvas = document.createElement('canvas');
+        glCanvas.className = 'ofish-orb-canvas';
+        glCanvas.setAttribute('aria-hidden', 'true');
+        host.appendChild(glCanvas);
+        glDispose = startOrbWebGL(glCanvas, host, stateRef, fallbackTo2D);
+        if (!glDispose) fallbackTo2D();
         return () => {
           disposed = true;
-          if (raf) cancelAnimationFrame(raf);
-          if (observer) observer.disconnect();
+          if (glDispose) { try { glDispose(); } catch { /* 忽略 */ } glDispose = null; }
+          if (fbDispose) { try { fbDispose(); } catch { /* 忽略 */ } fbDispose = null; }
+          removeChildren();
         };
       }, []);
-      return h('canvas', { ref, className: 'ofish-orb-canvas', 'aria-hidden': 'true' });
+      return h('div', { ref, className: 'ofish-orb-canvas-host', 'aria-hidden': 'true' });
     }
 
     // ---- 通用小控件 ----
@@ -1713,10 +2215,6 @@ window.__ModuleLoader__.load({
             }
           },
         },
-          h('div', { className: 'ofish-orb-glow', style: { borderRadius: '50%' } }),
-          h('div', { className: 'ofish-orb-ring', style: { clipPath: 'circle(50% at 50% 50%)' } }),
-          h('div', { className: 'ofish-orb-ripple' }),
-          h('div', { className: 'ofish-orb-ripple is-second' }),
           h('div', { className: 'ofish-orb', style: { clipPath: 'circle(50% at 50% 50%)', WebkitClipPath: 'circle(50% at 50% 50%)', borderRadius: '50%' } },
             h(OrbCanvas, { state: orbState }),
           ),

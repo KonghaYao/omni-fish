@@ -12,6 +12,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
   - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
   - 带 `task_id` 可向已有任务追加/修改要求。
   - 主任务/独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
+- 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - 声音设置：`refAudioLang`（zh / en 内置音色）与可选的 `voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio`）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
 - 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。

@@ -46,6 +46,7 @@
 - **独立任务**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
   - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。
+- 未连接时的回复：`omni_reply` 结果进持久 MQ（`.omni-outbox.json`，同 taskId+text 去重）；omni 会话 `created` 后按序用 `input.standalone_event` 补发并收尾任务；纯语音会话（fc_duplex=false）发不了 standalone 时保留队列，`/status` 暴露 `outbox` 摘要。
 - 任务列表状态：`id`（`main-N` / `task-N`）、`kind`、`task`、`amendments`、`status`、`step`、`progress`、时间戳、结果/错误；最多保留 30 条。
 
 ## 历史持久化与上下文注入

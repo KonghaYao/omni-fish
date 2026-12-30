@@ -10,6 +10,7 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { MiniCpmClient, loadWsModule } from './lib/minicpm-client.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
 import {
@@ -31,6 +32,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PREFS_PATH = join(HERE, '.omni-prefs.json');
 const HISTORY_PATH = join(HERE, '.omni-history.json');
 const MEMORY_PATH = join(HERE, '.omni-memory.json');
+const OUTBOX_PATH = join(HERE, '.omni-outbox.json');
 const HISTORY_TRANSCRIPT_LIMIT = 400;
 const HISTORY_TASK_LIMIT = 30;
 
@@ -135,10 +137,13 @@ export function apply(ctx, config = {}) {
 
   const VOICE_REF_MAX_BYTES = 32 * 1024 * 1024;
 
-  /** 读取并校验参考音频 WAV（16kHz 单声道 PCM16），返回 base64；路径空返回 ''。 */
-  const readVoiceRefBase64 = (rawPath) => {
+  /**
+   * 读取并校验参考音频 WAV（16kHz 单声道 PCM16），返回 `{ base64, sha256 }` 或 null（路径空）。
+   * sha256 用于和 session.created 的 resume.tts_prompt_audio_sha256 对账，确认服务端是否采用了这份参考音频。
+   */
+  const readVoiceRefInfo = (rawPath) => {
     const file = typeof rawPath === 'string' ? rawPath.trim() : '';
-    if (file === '') return '';
+    if (file === '') return null;
     let stat;
     try { stat = statSync(file); } catch { throw new Error('参考音频文件不存在或无法读取：' + file); }
     if (!stat.isFile()) throw new Error('参考音频路径不是文件：' + file);
@@ -163,7 +168,16 @@ export function apply(ctx, config = {}) {
     if (audioFormat !== 1 || channels !== 1 || sampleRate !== 16000 || bitsPerSample !== 16) {
       throw new Error(`参考音频需为 16kHz 单声道 PCM16 WAV（当前 format=${audioFormat} channels=${channels} sampleRate=${sampleRate} bits=${bitsPerSample}）：${file}`);
     }
-    return buf.toString('base64');
+    return {
+      base64: buf.toString('base64'),
+      sha256: createHash('sha256').update(buf).digest('hex'),
+    };
+  };
+
+  /** 兼容旧调用：只要 base64。 */
+  const readVoiceRefBase64 = (rawPath) => {
+    const info = readVoiceRefInfo(rawPath);
+    return info === null ? '' : info.base64;
   };
 
   const savePrefsFile = async () => {
@@ -320,6 +334,135 @@ export function apply(ctx, config = {}) {
   let client = null;
   let audioUnits = 0;
   let activeSessionId = '';
+  let sessionGen = 0;
+
+  // ---- 未连接时的回复 MQ（.omni-outbox.json） ----
+  // omni_reply 在 omni 未连接时把回复入队（去重 taskId+text），重连后按序以 standalone 发出。
+  // 队列跨插件重载/DSH 重启保留；发送失败保留重试。
+  const outbox = { items: [] };
+  try {
+    const savedOutbox = JSON.parse(readFileSync(OUTBOX_PATH, 'utf8'));
+    if (savedOutbox && typeof savedOutbox === 'object' && Array.isArray(savedOutbox.items)) {
+      outbox.items = savedOutbox.items
+        .filter((item) => item && typeof item.taskId === 'string' && item.taskId !== '' && typeof item.text === 'string' && item.text.trim() !== '')
+        .map((item) => ({
+          id: typeof item.id === 'string' && item.id !== '' ? item.id : randomUUID(),
+          taskId: item.taskId,
+          text: item.text,
+          ts: typeof item.ts === 'number' ? item.ts : Date.now(),
+          attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) ? item.attempts : 0,
+        }));
+    }
+  } catch { /* 无队列或损坏：从空开始 */ }
+
+  let outboxWriting = false;
+  let outboxDirty = false;
+  const writeOutbox = async () => {
+    if (outboxWriting) { outboxDirty = true; return; }
+    outboxWriting = true;
+    try {
+      const body = JSON.stringify({ version: 1, savedAt: Date.now(), items: outbox.items }, null, 2);
+      const tmp = OUTBOX_PATH + '.' + process.pid + '.tmp';
+      await writeFile(tmp, body, 'utf8');
+      await rename(tmp, OUTBOX_PATH);
+    } catch (error) {
+      console.warn('omni-fish: outbox 写入失败', error);
+    } finally {
+      outboxWriting = false;
+      if (outboxDirty) { outboxDirty = false; void writeOutbox(); }
+    }
+  };
+
+  const enqueueOutboxReply = (entry, text) => {
+    const existing = outbox.items.find((item) => item.taskId === entry.id && item.text === text);
+    if (existing) return { item: existing, added: false };
+    const item = { id: randomUUID(), taskId: entry.id, text, ts: Date.now(), attempts: 0 };
+    outbox.items.push(item);
+    void writeOutbox();
+    return { item, added: true };
+  };
+
+  const dropQueuedReply = (taskId, text) => {
+    let removed = false;
+    for (let i = outbox.items.length - 1; i >= 0; i--) {
+      if (outbox.items[i].taskId === taskId && outbox.items[i].text === text) {
+        outbox.items.splice(i, 1);
+        removed = true;
+      }
+    }
+    if (removed) void writeOutbox();
+  };
+
+  let outboxFlushTimer = null;
+  let outboxFlushing = false;
+
+  const scheduleOutboxFlush = (delay = 300) => {
+    if (outbox.items.length === 0) return;
+    if (outboxFlushTimer !== null) return;
+    outboxFlushTimer = setTimeout(() => {
+      outboxFlushTimer = null;
+      void flushOutbox();
+    }, delay);
+    if (typeof outboxFlushTimer.unref === 'function') outboxFlushTimer.unref();
+  };
+
+  /**
+   * 把队列里的积压回复按入队顺序交给当前 omni 会话。
+   * 新会话里旧会话的 tool_call_id 已失效，所以统一用 standalone 事件（「【后台任务结果 <taskId>】」）；
+   * standalone 只在 tools:true（fc_duplex）会话有效，纯语音会话保留队列等下次连接再发。
+   */
+  const flushOutbox = async () => {
+    if (outboxFlushing) return { ok: true, flushed: 0, reason: 'in-flight' };
+    if (outbox.items.length === 0) return { ok: true, flushed: 0 };
+    const c = client;
+    if (!c || state.connected !== true) return { ok: false, flushed: 0, reason: 'not-connected' };
+    if (c.fcDuplex !== true) {
+      state.outboxBlocked = true;
+      state.outboxLastError = '当前会话未开启 tools（fc_duplex=false），无法用 standalone 发送；队列保留到下次连接';
+      return { ok: false, flushed: 0, reason: 'fc-duplex-off' };
+    }
+    outboxFlushing = true;
+    let flushed = 0;
+    try {
+      for (const item of [...outbox.items]) {
+        if (!state.connected || client !== c || c.ws?.readyState !== 1) break;
+        try {
+          c.sendStandalone(`【后台任务结果 ${item.taskId}】\n${item.text}`);
+        } catch (error) {
+          item.attempts = (item.attempts || 0) + 1;
+          state.outboxLastError = String(error?.message ?? error);
+          continue;
+        }
+        const idx = outbox.items.indexOf(item);
+        if (idx >= 0) outbox.items.splice(idx, 1);
+        const entry = state.tasks.find((t) => t.id === item.taskId) || null;
+        if (entry) {
+          if (entry.status === 'running' || (entry.pending || 0) > 0
+            || (Array.isArray(entry.pendingToolCalls) && entry.pendingToolCalls.length > 0)) {
+            entry.status = 'done';
+            entry.result = item.text;
+            entry.progress = '';
+            entry.error = null;
+            entry.pending = 0;
+            entry.finishedAt = Date.now();
+          }
+          if (Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
+        }
+        push({ role: 'agent', text: item.text, ts: Date.now(), taskId: item.taskId });
+        flushed += 1;
+      }
+      if (outbox.items.length === 0) {
+        state.outboxBlocked = false;
+        state.outboxLastError = '';
+      }
+      if (flushed > 0) scheduleMemoryCompaction({ sessionId: activeSessionId });
+      scheduleHistoryWrite();
+      return { ok: true, flushed, pending: outbox.items.length };
+    } finally {
+      outboxFlushing = false;
+      await writeOutbox();
+    }
+  };
 
   // ---- 历史持久化（transcript / tasks；debounce + 原子写） ----
   let historyTimer = null;
@@ -630,6 +773,16 @@ export function apply(ctx, config = {}) {
   const deliverMainResult = (text) => {
     const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
     if (!entry || entry.kind !== 'main' || entry.status !== 'running') return false;
+
+    // omni 未连接（或纯语音会话无法发 standalone）：结果进 MQ，任务保持 running，等重连后 flush。
+    if (client === null || state.connected !== true || client.fcDuplex !== true) {
+      enqueueOutboxReply(entry, text);
+      clearReplyFallback(entry.id);
+      entry.replyReminderKey = '';
+      entry.replyReminderCount = 0;
+      return true;
+    }
+
     entry.status = 'done';
     entry.result = text;
     entry.progress = '';
@@ -640,12 +793,12 @@ export function apply(ctx, config = {}) {
     entry.replyReminderKey = '';
     entry.replyReminderCount = 0;
 
-    // 结果通过 delegate_task 的 tool_result 回到 omni：每个仍挂起的主任务 tool call 各回一次，
-    // 保留末尾 `[task_id: …]` 约定。只有找不到任何挂起 tool call（例如插件重载丢了内存登记）
-    // 时才回退到 standalone 事件，避免静默丢结果。
+    // 结果通过 delegate_task 的 tool_result 回到 omni：每个仍挂起的当前会话主任务 tool call 各回一次，
+    // 保留末尾 `[task_id: …]` 约定。旧会话（sessionGen 不同）的 tool call 已失效，改用 standalone。
     const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
     const callIds = [...new Set(pending
-      .map((call) => (call && typeof call === 'object' ? call.toolCallId : call))
+      .filter((call) => call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen))
+      .map((call) => call.toolCallId)
       .filter((id) => typeof id === 'string' && id !== ''))];
     for (const callId of callIds) {
       try { client?.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`); } catch { /* 忽略 */ }
@@ -653,6 +806,7 @@ export function apply(ctx, config = {}) {
     if (callIds.length === 0) {
       try { client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
     }
+    dropQueuedReply(entry.id, text);
 
     push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
     scheduleHistoryWrite();
@@ -741,13 +895,24 @@ export function apply(ctx, config = {}) {
     if (entry.kind !== 'main') {
       return { ok: false, error: `任务 ${entry.id} 不是主任务；独立任务的结果由 subagent 结果自动回传` };
     }
-    if (!client) {
-      return { ok: false, task_id: entry.id, error: 'omni 当前未连接，无法把回复发回 omni' };
+    // 同一任务已回复过相同文本：不重复发（即使当前未连接）。
+    if ((entry.status === 'done' || entry.status === 'error') && entry.result === text) {
+      return { ok: false, task_id: entry.id, error: '该任务已回复过相同内容，未重复发送' };
+    }
+
+    // omni 未连接：把回复放进 MQ（相同 taskId+text 去重），任务保持 running/pending，重连后按序发出。
+    if (client === null || state.connected !== true) {
+      const { item, added } = enqueueOutboxReply(entry, text);
+      return {
+        ok: true, queued: true, task_id: entry.id, item_id: item.id,
+        position: outbox.items.indexOf(item) + 1, deduped: !added,
+      };
     }
 
     const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
     const callIds = [...new Set(pending
-      .map((call) => (call && typeof call === 'object' ? call.toolCallId : call))
+      .filter((call) => call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen))
+      .map((call) => call.toolCallId)
       .filter((id) => typeof id === 'string' && id !== ''))];
 
     if (callIds.length > 0) {
@@ -764,15 +929,21 @@ export function apply(ctx, config = {}) {
       for (const callId of callIds) {
         try { client.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`); } catch { /* 忽略 */ }
       }
+      dropQueuedReply(entry.id, text);
       push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
       scheduleHistoryWrite();
       scheduleMemoryCompaction({ sessionId: activeSessionId });
       return { ok: true, task_id: entry.id, delivered: true, via: 'tool_result', tool_calls: callIds.length };
     }
 
-    // 已经回复过（或挂起调用丢失）：不再对同一个 toolCallId 重复 sendToolResult，只能作为附加播报送出。
-    if ((entry.status === 'done' || entry.status === 'error') && entry.result === text) {
-      return { ok: false, task_id: entry.id, error: '该任务已回复过相同内容，未重复发送' };
+    // 挂起调用来自旧会话（sessionGen 不同）或已丢失：不重复 sendToolResult。
+    // 纯语音会话（fc_duplex=false）发不了 standalone → 入队，等下次 tools 会话再发。
+    if (client.fcDuplex !== true) {
+      const { item, added } = enqueueOutboxReply(entry, text);
+      return {
+        ok: true, queued: true, task_id: entry.id, item_id: item.id,
+        position: outbox.items.indexOf(item) + 1, deduped: !added,
+      };
     }
     if (entry.status === 'running') {
       entry.status = 'done';
@@ -786,6 +957,7 @@ export function apply(ctx, config = {}) {
       entry.replyReminderCount = 0;
     }
     try { client.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
+    dropQueuedReply(entry.id, text);
     push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
     scheduleHistoryWrite();
     return { ok: true, task_id: entry.id, delivered: true, via: 'standalone_append' };
@@ -876,7 +1048,7 @@ export function apply(ctx, config = {}) {
         entry.replyReminderKey = '';
         entry.replyReminderCount = 0;
         if (!Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
-        entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now() });
+        entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
         bridge.steerNow(mainAgent, message, { taskId: entry.id, mode: 'main' });
 
         scheduleHistoryWrite();
@@ -992,7 +1164,14 @@ export function apply(ctx, config = {}) {
   };
 
   const onSession = (ev) => {
-    if (ev.type === 'created') { state.connected = true; state.status = 'listening'; }
+    if (ev.type === 'created') {
+      state.connected = true;
+      state.status = 'listening';
+      sessionGen += 1;
+      state.outboxBlocked = false;
+      state.outboxLastError = '';
+      scheduleOutboxFlush();
+    }
     else if (ev.type === 'queue') { state.status = 'queue'; }
     else if (ev.type === 'closed') {
       state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ev.reason ?? '';
@@ -1029,6 +1208,7 @@ export function apply(ctx, config = {}) {
       onSession,
     });
     await client.connect(buildInit({ ...opts, ttsPromptAudio }));
+    if (state.connected) scheduleOutboxFlush();
   };
 
   const stop = () => {
@@ -1148,6 +1328,14 @@ export function apply(ctx, config = {}) {
         status: t.status, step: t.step, progress: t.progress,
         startedAt: t.startedAt, finishedAt: t.finishedAt, error: t.error, result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
       })), lastError: state.lastError, audioUnits, sessionId: activeSessionId,
+      outbox: {
+        pending: outbox.items.length,
+        blocked: state.outboxBlocked === true,
+        lastError: state.outboxLastError || '',
+        items: outbox.items.slice(-10).map((item) => ({
+          id: item.id, taskId: item.taskId, ts: item.ts, attempts: item.attempts, chars: item.text.length,
+        })),
+      },
       memory: {
         compacted: memory.compact.trim() !== '',
         compactChars: memory.compact.length,
