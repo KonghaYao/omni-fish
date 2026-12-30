@@ -272,7 +272,7 @@ window.__ModuleLoader__.load({
   position: absolute; border-radius: 50%; pointer-events: none; z-index: 2;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  filter: blur(7px); mix-blend-mode: multiply;
+  filter: blur(4px); mix-blend-mode: multiply;
   opacity: var(--aurora-opacity, .9);
   will-change: transform; rotate: var(--ribbon-rotate, 0deg);
   transition: opacity .5s ease;
@@ -352,8 +352,8 @@ window.__ModuleLoader__.load({
 .ofish-orb-wrap[data-state="idle"] {
   --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
   --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
-  --aur-a: #e2a8f2; --aur-b: #f2bfe8; --aur-c: #c4b4f2; --aur-d: #a8d8f7; --aur-e: #b9c6f7; --aur-f: #f2cf9a; --aur-g: #f8e6a8;
-  --aurora-opacity: .8;
+  --aur-a: #ff4fa8; --aur-b: #ff86d6; --aur-c: #a15cff; --aur-d: #4fc8ff; --aur-e: #4f8bff; --aur-f: #ffb84d; --aur-g: #ffe58a;
+  --aurora-opacity: .96;
 }
 .ofish-orb-wrap[data-state="listening"] {
   --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
@@ -382,7 +382,7 @@ window.__ModuleLoader__.load({
 /* ---- orb 状态特效 ---- */
 /* idle 未连接：暗淡、慢呼吸 */
 .ofish-orb-wrap[data-state="idle"] .ofish-orb {
-  opacity: .88; filter: saturate(.85) brightness(.99);
+  opacity: .98; filter: saturate(1) brightness(1);
   animation: ofish-breathe 9s ease-in-out infinite;
   box-shadow:
     inset 0 0 0 1.5px rgba(255,255,255,.75),
@@ -393,7 +393,7 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
-.ofish-orb-wrap[data-state="idle"] .ofish-orb-blob { opacity: var(--aurora-opacity, .8); animation-duration: 16s; }
+.ofish-orb-wrap[data-state="idle"] .ofish-orb-blob { opacity: var(--aurora-opacity, .96); animation-duration: 16s; filter: blur(3px); }
 
 /* connecting / queue 等待 */
 .ofish-orb-wrap[data-state="connecting"] .ofish-orb,
