@@ -25,7 +25,7 @@ import {
 } from './lib/memory.js';
 
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
-export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents'];
+export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PREFS_PATH = join(HERE, '.omni-prefs.json');
@@ -45,7 +45,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   '你的职责：',
   '1) 实时交流：听麦克风、看摄像头（若开启）、用自然口语和用户交流——闲聊、陪伴、情绪回应、即时问答、常识、解释、总结、翻译、复述确认、简单计算与推理、引导用户、汇报状态、确认意图。这些你直接自己完成，不必都丢给后台。',
   '2) 外部执行：查资料、联网搜索、读写文件、写代码、改配置、跑命令、操作本机/设备、跨应用操作、多步推理、修 bug、部署、生成内容等，通过 delegate_task 交给后台 DeepSeek Harness agent（它几乎什么都能做）。',
-  '3) 任务跟进：delegate_task 默认把需求「插话」进主 agent 执行（主任务，可反复增量追加）；message 里写明「独立执行」则调起主 agent 的 subagent 独立执行，可同时多个；带 task_id 可追加/修改已有任务。主任务受理后立刻返回“已插入主任务执行”；真正完成后你会收到以【后台任务结果 task_id】开头的消息——用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。',
+  '3) 任务跟进：delegate_task 默认把需求「插话」进主 agent 执行（主任务，可反复增量追加）；message 里写明「独立执行」则调起主 agent 的 subagent 独立执行，可同时多个；带 task_id 可追加/修改已有任务。delegate_task 受理后不会马上有结果；真正完成后，结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
   '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
   '5) 上下文与记忆：此前对话记录已注入，记住用户提过的名字、偏好、暗号和要求；后续回答保持连贯，不要重复问已经说过的。',
   '6) 视觉：摄像头开着时你能看到画面，可描述画面内容、回答关于画面里的问题。',
@@ -67,6 +67,25 @@ const DELEGATE_TASK_TOOL = {
       required: ['message'],
     },
   },
+};
+
+const OMNI_REPLY_TOOL = {
+  name: 'omni_reply',
+  description: '完成 omni 委派的任务后，必须调用本工具把结果回复给 omni 语音前台。omni 看不到你在聊天里的普通文本回复，只有本工具发送的 text 会作为 delegate_task 的 tool_result 送回 omni 并由它转述给用户。主任务（由 delegate_task 委派，task_id 形如 main-N）完成后调用一次；之后如需补充可再次调用（作为附加播报）。独立任务不需要调用。',
+  parameters: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: '要回复给 omni 的自然语言内容（会被转述给用户）；口语、简短，不要包含 markdown/代码块/task_id。' },
+      task_id: { type: 'string', description: '可选：omni 任务 id（如 main-3）。省略时自动使用当前等待回复的主任务。' },
+    },
+    required: ['text'],
+    additionalProperties: false,
+  },
+  output: {
+    schema: { type: 'object', additionalProperties: true },
+    render(_args, value) { return [{ type: 'text', text: JSON.stringify(value) }]; },
+  },
+  isConcurrencySafe: () => false,
 };
 
 const jsonResponse = (body, status = 200) =>
@@ -571,6 +590,8 @@ export function apply(ctx, config = {}) {
       kind, task: message, amendments: [], status: 'running', step: 0, progress: '',
       startedAt: Date.now(), finishedAt: null, result: '', error: null,
       pending: 0, childId: null, childName: null, activation: null, controller: null,
+      // 主任务：等待最终结果的 delegate_task tool_call id 列表；完成后统一回 tool_result。
+      pendingToolCalls: [],
     };
     state.tasks.push(entry);
     if (state.tasks.length > HISTORY_TASK_LIMIT) {
@@ -587,8 +608,24 @@ export function apply(ctx, config = {}) {
     return state.tasks.find((t) => t.id === refId || t.childId === refId || t.childName === refId) || null;
   };
 
-  // ---- 主任务异步结果交付：主 agent 的 assistant 流监听 + 回合结束（turn-stopping）交付 ----
+  // ---- 主任务结果回传 ----
+  // 结果由主 agent 主动调用 omni_reply 工具回复；turn-stopping 只用来提醒它调用工具。
+  // 只有连续提醒后仍未调用 omni_reply 时才用最近文本兜底交付一次，避免 omni 永远等待。
   let mainWatch = null;
+  const replyFallbackTimers = new Map();
+  const clearReplyFallback = (taskId) => {
+    const timer = replyFallbackTimers.get(taskId);
+    if (timer !== undefined) {
+      try { clearTimeout(timer); } catch { /* 忽略 */ }
+      replyFallbackTimers.delete(taskId);
+    }
+  };
+
+  // 从任务上摘掉一个挂起的 tool call（失败/异常时调用，避免之后结果出来重复回执）。
+  const dropPendingToolCall = (entry, toolCallId) => {
+    if (!entry || !Array.isArray(entry.pendingToolCalls)) return;
+    entry.pendingToolCalls = entry.pendingToolCalls.filter((call) => call && call.toolCallId !== toolCallId);
+  };
 
   const deliverMainResult = (text) => {
     const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
@@ -599,11 +636,68 @@ export function apply(ctx, config = {}) {
     entry.error = null;
     entry.pending = 0;
     entry.finishedAt = Date.now();
+    clearReplyFallback(entry.id);
+    entry.replyReminderKey = '';
+    entry.replyReminderCount = 0;
+
+    // 结果通过 delegate_task 的 tool_result 回到 omni：每个仍挂起的主任务 tool call 各回一次，
+    // 保留末尾 `[task_id: …]` 约定。只有找不到任何挂起 tool call（例如插件重载丢了内存登记）
+    // 时才回退到 standalone 事件，避免静默丢结果。
+    const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
+    const callIds = [...new Set(pending
+      .map((call) => (call && typeof call === 'object' ? call.toolCallId : call))
+      .filter((id) => typeof id === 'string' && id !== ''))];
+    for (const callId of callIds) {
+      try { client?.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`); } catch { /* 忽略 */ }
+    }
+    if (callIds.length === 0) {
+      try { client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
+    }
+
     push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
-    try { client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
     scheduleHistoryWrite();
     scheduleMemoryCompaction({ sessionId: activeSessionId });
     return true;
+  };
+
+  // 主 agent 回合结束（turn-stopping）时：如果 omni 还在等这个任务的回复（pendingToolCalls 非空），
+  // 不自动把 assistant 文本当结果发出去，而是提醒主 agent 调用 omni_reply 工具；最多提醒 2 次，
+  // 之后延迟兜底交付最近文本（主 agent 一直无视工具时才发生）。
+  const handleMainTurnStopping = (text) => {
+    const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+    if (!entry || entry.kind !== 'main' || entry.status !== 'running') return;
+    const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls : [];
+    if (pending.length === 0) return;
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (trimmed !== '') entry.lastAssistantText = trimmed;
+
+    const batchKey = pending.map((call) => (call && call.toolCallId) || '').sort().join(',');
+    if (entry.replyReminderKey !== batchKey) {
+      entry.replyReminderKey = batchKey;
+      entry.replyReminderCount = 0;
+    }
+    if ((entry.replyReminderCount || 0) < 2) {
+      entry.replyReminderCount = (entry.replyReminderCount || 0) + 1;
+      const agent = mainWatch?.agent;
+      if (agent) {
+        try {
+          bridge.steerNow(agent, `【omni 正在等待回复】请调用 omni_reply 工具把任务 ${entry.id} 的最终结果回复给 omni；你在这里的普通文字回复 omni 看不到。`, { taskId: entry.id, mode: 'main' });
+        } catch { /* 忽略提醒失败 */ }
+      }
+      return;
+    }
+
+    if (replyFallbackTimers.has(entry.id)) return;
+    const timer = setTimeout(() => {
+      replyFallbackTimers.delete(entry.id);
+      const current = state.tasks.find((t) => t.id === entry.id);
+      if (!current || current.kind !== 'main' || current.status !== 'running') return;
+      const stillPending = Array.isArray(current.pendingToolCalls) ? current.pendingToolCalls : [];
+      if (stillPending.length === 0) return;
+      deliverMainResult(current.lastAssistantText || '（主 agent 没有调用 omni_reply 工具，未提供可回复的结果）');
+    }, 8000);
+    if (typeof timer.unref === 'function') timer.unref();
+    replyFallbackTimers.set(entry.id, timer);
   };
 
   const ensureMainWatch = (agent) => {
@@ -620,10 +714,81 @@ export function apply(ctx, config = {}) {
         if (typeof p.text === 'string') entry.progress = p.text.slice(-120);
         scheduleHistoryWrite();
       },
-      onResult: (text) => { deliverMainResult(text); },
+      onResult: (text) => { handleMainTurnStopping(text); },
     });
     mainWatch = { agent, dispose: handle.dispose };
     return mainWatch;
+  };
+
+  // 主 agent 调用的 omni_reply 工具实现：把结果作为 delegate_task 的 tool_result 回复给 omni。
+  const handleOmniReply = (args) => {
+    const text = typeof args?.text === 'string' ? args.text.trim() : '';
+    if (text === '') return { ok: false, error: 'text 不能为空' };
+    const refId = typeof args?.task_id === 'string' ? args.task_id.trim() : '';
+
+    let entry = null;
+    if (refId !== '') {
+      entry = findTask(refId);
+    } else {
+      // 省略 task_id：优先当前 running 的主任务；没有则退回状态里记录的主任务（已回复过的可作附加播报）。
+      entry = [...state.tasks].reverse().find((t) => t.kind === 'main' && t.status === 'running') || null;
+      if (!entry) entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId && t.kind === 'main') || null : null;
+      if (!entry) entry = [...state.tasks].reverse().find((t) => t.kind === 'main') || null;
+    }
+    if (!entry) {
+      return { ok: false, error: refId !== '' ? `找不到任务 ${refId}` : '当前没有等待回复的 omni 主任务' };
+    }
+    if (entry.kind !== 'main') {
+      return { ok: false, error: `任务 ${entry.id} 不是主任务；独立任务的结果由 subagent 结果自动回传` };
+    }
+    if (!client) {
+      return { ok: false, task_id: entry.id, error: 'omni 当前未连接，无法把回复发回 omni' };
+    }
+
+    const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
+    const callIds = [...new Set(pending
+      .map((call) => (call && typeof call === 'object' ? call.toolCallId : call))
+      .filter((id) => typeof id === 'string' && id !== ''))];
+
+    if (callIds.length > 0) {
+      // 首次回复：作为 delegate_task 的 tool_result 送回 omni（每个挂起调用各一次），并完成任务。
+      entry.status = 'done';
+      entry.result = text;
+      entry.progress = '';
+      entry.error = null;
+      entry.pending = 0;
+      entry.finishedAt = Date.now();
+      clearReplyFallback(entry.id);
+      entry.replyReminderKey = '';
+      entry.replyReminderCount = 0;
+      for (const callId of callIds) {
+        try { client.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`); } catch { /* 忽略 */ }
+      }
+      push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+      scheduleHistoryWrite();
+      scheduleMemoryCompaction({ sessionId: activeSessionId });
+      return { ok: true, task_id: entry.id, delivered: true, via: 'tool_result', tool_calls: callIds.length };
+    }
+
+    // 已经回复过（或挂起调用丢失）：不再对同一个 toolCallId 重复 sendToolResult，只能作为附加播报送出。
+    if ((entry.status === 'done' || entry.status === 'error') && entry.result === text) {
+      return { ok: false, task_id: entry.id, error: '该任务已回复过相同内容，未重复发送' };
+    }
+    if (entry.status === 'running') {
+      entry.status = 'done';
+      entry.result = text;
+      entry.progress = '';
+      entry.error = null;
+      entry.pending = 0;
+      entry.finishedAt = Date.now();
+      clearReplyFallback(entry.id);
+      entry.replyReminderKey = '';
+      entry.replyReminderCount = 0;
+    }
+    try { client.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
+    push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+    scheduleHistoryWrite();
+    return { ok: true, task_id: entry.id, delivered: true, via: 'standalone_append' };
   };
 
   // 最近受理过的委派消息：防抖窗口内同一 message 重复触发直接去重
@@ -693,8 +858,8 @@ export function apply(ctx, config = {}) {
       }
       recordRecentDelegation(message, entry.id);
 
-      // ===== 主任务：插话进主 agent 后立刻给 omni 返回受理结果；最终答复由 ensureMainWatch 的
-      // turn-stopping 监听异步交付（sendStandalone + transcript role: 'agent'）。 =====
+      // ===== 主任务：登记本次 delegate_task 的 tool call，插话进主 agent；最终答复在
+      // turn-stopping 时通过 tool_result 回给本次（以及同一主任务里所有仍挂起的）tool call。 =====
       if (entry.kind === 'main') {
         entry.status = 'running';
         entry.finishedAt = null;
@@ -707,9 +872,13 @@ export function apply(ctx, config = {}) {
         const mainAgent = bridge.pickMainAgent(activeSessionId);
         if (!mainAgent) throw new Error('没有可用的主 agent（主窗口会话未开启）');
         ensureMainWatch(mainAgent);
+        clearReplyFallback(entry.id);
+        entry.replyReminderKey = '';
+        entry.replyReminderCount = 0;
+        if (!Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
+        entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now() });
         bridge.steerNow(mainAgent, message, { taskId: entry.id, mode: 'main' });
 
-        client?.sendToolResult(ev.toolCallId, `已插入主任务执行 [task_id: ${entry.id}]，完成后会告知结果`);
         scheduleHistoryWrite();
         return;
       }
@@ -790,6 +959,8 @@ export function apply(ctx, config = {}) {
 
     if (failure !== null) {
       const msg = String(failure?.message ?? failure);
+      // 主任务在 steer 失败时已登记过这个 tool call，先摘掉，避免之后结果再回一次造成重复。
+      dropPendingToolCall(entry, ev.toolCallId);
       client?.sendToolResult(ev.toolCallId, `任务失败：${msg}`);
       push({ role: 'error', text: msg, ts: Date.now(), taskId: entry?.id });
     } else {
@@ -1141,11 +1312,21 @@ export function apply(ctx, config = {}) {
     },
   });
 
+  // 给 DSH 主 agent 注册 omni_reply 工具：任务结果由主 agent 主动调用它回复给 omni。
+  if (typeof ctx.tools?.register === 'function') {
+    try {
+      ctx.effect(() => ctx.tools.register({ ...OMNI_REPLY_TOOL, execute: (args) => handleOmniReply(args) }), 'omni-fish: tool omni_reply');
+    } catch (error) {
+      console.warn('omni-fish: 注册 omni_reply 工具失败', error);
+    }
+  }
+
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     stop();
+    for (const taskId of [...replyFallbackTimers.keys()]) clearReplyFallback(taskId);
     for (const dispose of disposers) { try { dispose(); } catch { /* 忽略 */ } }
     disposers.length = 0;
     for (const ws of audioClients) { try { ws.close(); } catch { /* 忽略 */ } }

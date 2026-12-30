@@ -12,7 +12,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
   - 默认（主任务）：`delegate_task` 把需求「插话」进 DSH 主 agent 当前会话执行，可随时增量追加要求。
   - 独立任务：在 `message` 里写明「**独立执行**」，会调起主 agent 的一个 **subagent** 独立运行；可同时开多个。
   - 带 `task_id` 再次调用即可把**追加/修改词**加到已有任务上。
-- **异步结果回传**：主任务受理即返回 `已插入主任务执行 [task_id: …]`；主 agent 产出答复后，通过 `input.standalone_event` 以「【后台任务结果 <task_id>】」推给 omni 播报，同时写入 transcript。
+- **工具回复结果**：无论主任务还是独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。
 - **可选择声音**：设置页可切换 `refAudioLang`（`zh` / `en` 预设音色），也可配置 `voiceRef`（16kHz 单声道 PCM16 WAV 参考音频，作为 `session.init.tts_prompt_audio` 发送）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
@@ -49,7 +49,7 @@ flowchart LR
 1. 浏览器面板通过 `POST /api/omni-fish/v4/start` 启动会话，Host 连上 MiniCPM-o 5.5 实时 WebSocket。
 2. 说话/看画面 → Host 上行音频与视频帧；omni 的语音与转写下行播报。
 3. omni 认为需要外部执行时调用 `delegate_task`：
-   - 主任务：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，tool_result 立刻返回 `[task_id: main-N]`；主 agent 在 `agent/turn-stopping` 时把最终答复转成 `input.standalone_event`（「【后台任务结果 …】」）推给 omni。
+   - 主任务：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
    - 独立任务：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
 4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
 5. 长期记忆：会话结束（`/stop`、MiniCPM `closed`）、任务结束时，若「已变旧」的对话攒够 8 条（保留最近 16 条原文不压），后台用 subagent（label `omni-memory-compact`）把「旧 compact + 这批旧对话」**整体重写**成新的 `.omni-memory.json`；节流 60 秒、同一时间只跑一次、180 秒超时，失败保留旧记忆。
@@ -115,7 +115,7 @@ flowchart LR
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
 5. 在「**对话**」tab 只看 omni 最新一条回复（居中显示）；完整 transcript 与**任务列表**在「**消息详情**」tab。
 6. 任务有两种模式：
-   - **主任务**（默认）：在对话里直接提出需求即可，多次提出会作为追加/修改词进入同一主任务；主 agent 完成后结果以 `【后台任务结果 <task_id>】` 推回给 omni。
+   - **主任务**（默认）：在对话里直接提出需求即可，多次提出会作为追加/修改词进入同一主任务；主 agent 完成后会调用 `omni_reply` 工具，把结果通过这次 `delegate_task` 的 tool_result 返回给 omni 转述（末尾带 `[task_id]`）。
    - **独立任务**：要求 omni「…，独立执行」——它会调用主 agent 的 subagent 并行处理；之后可用 `task_id` 追加要求。
 7. 刷新/重载/重启后：历史仍在；再次开始通话时，新会话会带上此前对话历史，上下文连贯。
 

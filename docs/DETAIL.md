@@ -11,7 +11,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
   - 主任务（默认）：把需求插话进 DSH 主 agent 当前会话，可增量追加/修改。
   - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
   - 带 `task_id` 可向已有任务追加/修改要求。
-  - 主任务异步结果通过 `input.standalone_event`（以「【后台任务结果 <task_id>】」开头）推给 omni 播报。
+  - 主任务/独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 声音设置：`refAudioLang`（zh / en 内置音色）与可选的 `voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio`）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
 - 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。

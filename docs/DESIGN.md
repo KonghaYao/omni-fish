@@ -34,14 +34,14 @@
 
 ## `delegate_task` 与任务模型
 
-`tools` 下发给 omni 的工具只有一个 `delegate_task`，参数 `{ message, task_id? }`：
+`tools` 下发给 omni 的工具只有一个 `delegate_task`，参数 `{ message, task_id? }`；同时宿主给 DSH 主 agent 注册了 `omni_reply` 工具（参数 `{ text, task_id? }`），用于把任务结果回复给 omni。
 
 - **主任务**（默认，message 不含「独立执行」）：
-  - `ensureMainWatch(mainAgent)` 启动对主 agent 的监听；`bridge.steerNow(agent, message)` 调 `agent.steer()` 插入最近的 step 边界，不等结果。
-  - 立即 `input.tool_result("已插入主任务执行 [task_id: main-N]…")` 返回，避免被 `whenIdle` 拖死。
-  - 监听 `agent/assistant-stream` 累计文本；在 `agent/turn-stopping` 时把最后一段非空 assistant 文本作为答复：
-    - 更新 task（done/result）、`push({role:'agent'})` 写入 transcript；
-    - `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)` 推给 omni 播报。
+  - `ensureMainWatch(mainAgent)` 启动对主 agent 的监听（`agent/assistant-stream` 只用于进度/最近文本，不自动转发）；`bridge.steerNow(agent, message)` 调 `agent.steer()` 插入最近的 step 边界，不等结果。
+  - 把本次 `tool_call_id` 登记到任务的 `pendingToolCalls`，不立即回 `input.tool_result`（omni 可以继续对话/聆听）。
+  - 结果由 DSH 主 agent **主动调用 `omni_reply` 工具**回复：工具 execute 里把 `text` 作为 `input.tool_result` 回给 `pendingToolCalls` 里的每个 `tool_call_id`（`text + "\n\n[task_id: <task_id>]"`），同时更新 task（done/result）、`push({role:'agent'})` 写入 transcript、清空挂起列表；之后再调用 `omni_reply` 改为 `input.standalone_event` 追加播报，避免同一个 toolCallId 重复回 tool_result。
+  - `agent/turn-stopping` 不再自动把 assistant 文本当结果发出去：若任务仍有挂起的 tool call，会 steer 提醒主 agent 调用 `omni_reply`（最多 2 次）；仍无回复才延迟 8s 兜底交付最近文本一次。
+  - 失败（steer 抛错等）时给该 tool call 回错误 `input.tool_result` 并摘掉登记；只有找不到任何挂起 tool call 时才回退 `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)`。
   - 同一主任务可反复追加：不带 `task_id` 的新主任务消息会并入当前仍在进行的 main 任务（`amendments` 数组累积）；带 `task_id` 指向已有主任务也走 `steer`。
 - **独立任务**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
