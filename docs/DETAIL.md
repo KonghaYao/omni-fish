@@ -8,11 +8,10 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
 - 摄像头预览：开启摄像头时，面板左下角显示镜像预览小窗（4:3，PREVIEW）；在「对话」tab 中根据底部通话栏高度自动上移避让，不遮挡通话按钮。
 - 屏幕共享（录屏）：标准 `navigator.mediaDevices.getDisplayMedia()`（仅用户点击时触发）捕获桌面；左下角显示不镜像屏幕预览（`屏幕共享` 标签）；每 1s 用 canvas 截 JPEG 经 WebSocket `{type:'video'}` 发送（优先于摄像头帧）。未连接时开启会自动把 `video` 置为 true（视频/omni 模式会话），不强制开摄像头；已连接的音频模式会提示「屏幕共享需要视频模式」；屏幕优先于摄像头，关闭屏幕共享后若摄像头开关仍开则自动恢复摄像头。用户点浏览器「停止共享」/断开连接/卸载时自动清理流与定时器。
-- `delegate_task` 任务派发：
-  - 主任务（默认）：把需求插话进 DSH 主 agent 当前会话，可增量追加/修改。
-  - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
-  - 带 `task_id` 可向已有任务追加/修改要求。
-  - 主任务/独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
+- `delegate_task` 任务派发（训练版工具面）：
+  - `tools` 只下发一个 `delegate_task`，只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/换题、取消、催问进度都走 `message`，追加时写完整任务。
+  - 兼容路径：message 含「独立执行」时仍调起 subagent；`task_id` 旧形态仍由宿主兼容处理，但不再下发给模型。
+  - 主任务/兼容独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。

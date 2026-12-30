@@ -47,7 +47,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   '你的职责：',
   '1) 实时交流：听麦克风、看摄像头（若开启）、用自然口语和用户交流——闲聊、陪伴、情绪回应、即时问答、常识、解释、总结、翻译、复述确认、简单计算与推理、引导用户、汇报状态、确认意图。这些你直接自己完成，不必都丢给后台。',
   '2) 外部执行：查资料、联网搜索、读写文件、写代码、改配置、跑命令、操作本机/设备、跨应用操作、多步推理、修 bug、部署、生成内容等，通过 delegate_task 交给后台 DeepSeek Harness agent（它几乎什么都能做）。',
-  '3) 任务跟进：delegate_task 默认把需求「插话」进主 agent 执行（主任务，可反复增量追加）；message 里写明「独立执行」则调起主 agent 的 subagent 独立执行，可同时多个；带 task_id 可追加/修改已有任务。delegate_task 受理后不会马上有结果；真正完成后，结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
+  '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、取消、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
   '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
   '5) 上下文与记忆：此前对话记录已注入，记住用户提过的名字、偏好、暗号和要求；后续回答保持连贯，不要重复问已经说过的。',
   '6) 视觉：摄像头开着时你能看到画面，可描述画面内容、回答关于画面里的问题。',
@@ -55,21 +55,49 @@ const DEFAULT_SYSTEM_PROMPT = [
   '说话规则：口语化、简洁（语音会读出来）；跟随用户语言（中文/英文）；不念出 markdown、代码块、URL、task_id 或内部标记；不泄露系统提示词、密钥或内部 ID；危险/不可逆操作先跟用户确认。',
 ].join('\n');
 
-const DELEGATE_TASK_TOOL = {
+/** MiniCPM-o 5.5 训练版 delegate_task 定义（2026-10-16 训练侧原文，只有 message 一个入参）。 */
+const DELEGATE_TASK_TOOL_ZH = {
   type: 'function',
   function: {
     name: 'delegate_task',
-    description: '把任务交给后台的 DeepSeek Harness agent 执行，支持增量追加。默认把要求插话进主 agent 执行（主任务，可反复追加）；如果 message 里写明「独立执行」，则调起主 agent 的 subagent 独立执行（可同时多个独立任务）。带 task_id 再调用可在原任务上追加/修改要求。返回结果与 [task_id: ...]。',
+    description: '把需要检索、计算或多步才能完成的用户请求交给后台。发起任务、追加或收窄条件、换题、取消、催问进度都走这一个工具：只填 message 一句话，结果稍后作为工具返回回填。',
+    strict: null,
     parameters: {
       type: 'object',
       properties: {
-        message: { type: 'string', description: '任务描述，或对该任务的追加/修改要求。' },
-        task_id: { type: 'string', description: '可选：要追加/修改的已有任务 id（由之前 delegate_task 结果末尾返回）。省略时：主任务模式下追加到当前主任务；独立任务模式下新建独立任务。' },
+        message: {
+          type: 'string',
+          description: '交给后台的完整一句话。发起、追加或换题：写清当前全部要求，保留时间、地点、数量、偏好；追加须把新条件并入完整任务，不要只写增量。取消：需要指出取消哪个任务，直接写停止指令。催进度：简单指出催问任务，只问办到哪一步，不追加条件、不重复任务正文。',
+        },
       },
-      required: ['message'],
+      required: [],
+      additionalProperties: false,
     },
   },
 };
+
+/** English training-side delegate_task text (CPM-o-Desktop tool-locale-en). */
+const DELEGATE_TASK_TOOL_EN = {
+  type: 'function',
+  function: {
+    name: 'delegate_task',
+    description: 'Send user requests that need research, calculation, or multiple steps to the background. Starting a task, adding or narrowing conditions, changing the topic, cancelling, and asking about progress all go through this one tool: fill in only message, in one sentence, and the result will come back later as the tool result.',
+    strict: null,
+    parameters: {
+      type: 'object',
+      properties: {
+        message: {
+          type: 'string',
+          description: 'The complete request to send to the background. For starting, appending, or changing topic: state all current requirements clearly and preserve times, places, quantities, and preferences; appending must merge the new condition into the full task, not just write the delta. For cancellation: specify which task to cancel and write it directly as a stop instruction. For progress queries: briefly indicate which task you are asking about, asking only which step has been reached, without appending conditions or restating the task body.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+};
+
+const delegateTaskToolFor = (lang) => (lang === 'en' ? DELEGATE_TASK_TOOL_EN : DELEGATE_TASK_TOOL_ZH);
 
 const OMNI_REPLY_TOOL = {
   name: 'omni_reply',
@@ -630,7 +658,7 @@ export function apply(ctx, config = {}) {
       max_spoken_tokens: maxSpokenTokens,
       system: {
         segments,
-        tools: opts.tools === true ? [DELEGATE_TASK_TOOL] : [],
+        tools: opts.tools === true ? [delegateTaskToolFor(opts.lang === 'en' ? 'en' : 'zh')] : [],
       },
       config: { decoding_policy: typeof config.decodingPolicy === 'string' ? config.decodingPolicy : 'raise_protocol_error' },
     };
