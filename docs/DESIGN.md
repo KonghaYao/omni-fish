@@ -11,7 +11,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `src/index.ts` | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS |
-| `src/client.ts` | 右侧面板：对话 / 消息详情 / 设置三个 tab；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
+| `src/client.ts` | `shell.overlay` 浮窗：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置独立卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
 | `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`） |
 | `src/lib/dsh-bridge.ts` | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具 |
 | `src/lib/memory.ts` | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本 |
@@ -70,14 +70,15 @@
 - 音色回执：`session.created` 的 `resume.tts_prompt_audio_sha256` / `system_audio_sha256` 与发出去的参考音频 sha256 对账，结果记在 `/status.voiceCheck`（`accepted`，`reason: ok | replaced | unreported`，只暴露 sha 前 12 位）。
 - 两者可通过 `POST /api/omni-fish/v4/voice` 保存到 `.omni-prefs.json`；设置页改动下次 start 生效。
 
-## 面板
+## 浮窗与卡片
 
-- **对话**：orb 状态区 + 最新一条 `assistant` 回复（没有则空态）；整组水平/垂直居中（`.ofish-chat--center` + `.ofish-chat-group`，内容超高时正常滚动）。
-- **消息详情**：任务列表（主/独立、状态、进度、追加数）+ 完整 transcript（role 标签）。
-- **设置**：服务连接（只读 endpoint）、API Key、声音、系统提示词、麦克风与摄像头权限。
-- 底部通话栏（紧凑两行：第一行 摄像头 / 屏幕共享 / 清晰度 开关，第二行小号 开始/结束通话 按钮；错误提示行按需出现）只在「对话」tab 显示。面板强调色统一为蓝色（`--ofish-accent: #2563eb`，亮 #3b82f6 / 深 #1d4ed8），不改 DSH 全局主题与 orb WebGL 颜色。
-- **摄像头预览**：开启摄像头时显示在面板左下角（`.ofish-cam-preview`，4:3 镜像小窗，仅视频模式）；用 `ResizeObserver` 观察底部通话栏高度并动态设置 `bottom`，在「对话」tab 抬到通话栏上方避免遮挡。
-- **屏幕共享**：底部通话栏「屏幕共享」开关调用标准 `navigator.mediaDevices.getDisplayMedia({video:true,audio:false})`；成功后在面板左下角显示不镜像的屏幕预览（`.ofish-cam-preview.is-screen`，16:9，`屏幕共享` 标签），每 1s 用 canvas 截 JPEG 通过音频 WebSocket `{type:'video', data}` 发给 Host（与摄像头共用 `currentVideoFrame`）。屏幕优先于摄像头：开启屏幕共享时停止摄像头采集/预览，帧只来自屏幕；关闭后若摄像头开关（`video`）仍开则自动恢复。未连接时开启会 `setVideo(true)` 以便下一次通话进入 omni/视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示并拒绝，不假装成功。`track.onended`（浏览器「停止共享」）、断开连接、卸载都会停止屏幕流和定时器。
+- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；右下角默认展开，宽约 372px，可拖动、收起为 76px 圆球 launcher；几何与折叠/卡片状态存 localStorage。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
+- **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；圆球点击在展开态开始/结束通话，在收起态展开浮窗。最小化不停止通话/音频。
+- **消息详情 / 设置**：两个独立卡片，默认关闭；从主浮窗顶部按钮打开，各有标题与关闭按钮；窄屏一次只显示一张，宽屏可并排；卡片不独立持有媒体/轮询引擎。
+- **摄像头与屏幕共享**：从底部栏移到圆球旁的悬浮圆形控件；默认关闭。未连接时开启摄像头进入视频模式（可先预览）；开启屏幕共享会弹浏览器选择器并进入视频模式。通话中纯语音模式禁止切视频，视频模式可切换；屏幕帧优先于摄像头，结束通话会停止屏幕共享。
+- **设置顺序**：服务连接（合并 API Key） → 系统提示词 → 麦克风与摄像头权限 → 声音。强调色统一为蓝色（`--ofish-accent: #2563eb`），不改 DSH 全局主题与 orb WebGL 颜色。
+- **摄像头预览**：开启摄像头时显示在浮窗内（`.ofish-cam-preview`，4:3 镜像小窗）；根据底部控件高度调整位置，避免遮挡。
+- **屏幕共享**：圆球旁「屏幕共享」悬浮控件调用标准 `navigator.mediaDevices.getDisplayMedia({video:true,audio:false})`；成功后显示不镜像的屏幕预览（`.ofish-cam-preview.is-screen`，16:9），每 1s 用 canvas 截 JPEG 通过音频 WebSocket `{type:'video', data}` 发给 Host（与摄像头共用 `currentVideoFrame`）。屏幕优先于摄像头：开启时停止摄像头帧发送，关闭后若摄像头开关仍开则恢复；未连接时开启会进入视频模式；已连接的音频模式会拒绝并提示。`track.onended`、断开连接、卸载都会清理屏幕流与定时器。
 
 ## HTTP / WS 路由（Host）
 

@@ -2,12 +2,12 @@
 
 > **MiniCPM-o 5.5 全双工全模态前台 × DeepSeek Harness 主 agent 后台** —— 一个自闭合的 DSH（DeepSeek Harness）插件。
 
-omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 DeepSeek Harness 主 agent 上。你在右侧面板用麦克风/摄像头和 omni 对话；需要真正动手的任务，omni 通过 `delegate_task` 交给 DSH 主 agent（及其 subagent）执行，结果再回传回来由 omni 播报。
+omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 DeepSeek Harness 主 agent 上。你在应用内浮窗用麦克风/摄像头和 omni 对话；需要真正动手的任务，omni 通过 `delegate_task` 交给 DSH 主 agent（及其 subagent）执行，结果再回传回来由 omni 播报。
 
 ## 特性
 
 - **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
-- **摄像头预览**：开启摄像头时，面板左下角显示镜像预览小窗（4:3，PREVIEW）；在「对话」tab 会按底部通话栏高度自动上移避让，不遮挡开始/结束通话等按钮。
+- **摄像头预览**：开启摄像头时，浮窗内显示镜像预览小窗（4:3，PREVIEW），并自动上移避开底部控件。
 - **屏幕共享（录屏）**：通话栏的「屏幕共享」开关通过标准浏览器 `navigator.mediaDevices.getDisplayMedia()` 捕获用户桌面/窗口（浏览器会弹选择器），左下角显示不镜像的屏幕预览小窗，并以 1fps JPEG 通过现有视频帧通道发给 omni。未连接时开启会自动切到视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示先结束通话再以视频模式开始；屏幕画面优先于摄像头。需要使用 Chrome 打开 Web GUI（安全上下文），桌面 App 的 Electron 权限层通常拒绝媒体采集；断开/停止共享/浏览器选择器里点「停止共享」都会自动清理。
 - **训练版 `delegate_task` 工具面**
   - 与 MiniCPM-o 5.5 训练版一致：`delegate_task` 只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/收窄条件、换题、取消、催问进度都写在 `message` 里，追加时把新条件并入完整任务。
@@ -16,7 +16,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
-- **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript，含 `tool` 角色的 omni 工具调用记录）、**设置**。
+- **清晰的界面**：右下角 omni-fish 浮窗。圆球保持原有 WebGL 动效并成为紧凑主体；摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
 - **无原生依赖**：源码是 TypeScript，构建产物是纯 JS；运行时只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
@@ -25,7 +25,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 
 ```mermaid
 flowchart LR
-  subgraph Browser["浏览器右侧面板 (src/client.ts)"]
+  subgraph Browser["浏览器 omni-fish 浮窗 (src/client.ts)"]
     Mic["麦克风 PCM16 16k"] --> AudioWS
     Cam["摄像头 1fps JPEG"] --> AudioWS
     Screen["屏幕共享 getDisplayMedia 1fps JPEG"] --> AudioWS
@@ -41,7 +41,7 @@ flowchart LR
   Agent -->|"最终答复"| Host
   Host -->|"input.tool_result / input.standalone_event"| Omni
   Omni -->|"response.spoken.delta (PCM 24k)"| Host
-  Host -->|"transcript + tasks"| Client["src/client.ts 面板"]
+  Host -->|"transcript + tasks"| Client["src/client.ts 浮窗"]
 
   Host <-->|读写| History[".omni-history.json / .omni-prefs.json"]
   Host -->|"HTTP routes /api/omni-fish/v4/*"| Client
@@ -49,7 +49,7 @@ flowchart LR
 
 **委派流程**
 
-1. 浏览器面板通过 `POST /api/omni-fish/v4/start` 启动会话，Host 连上 MiniCPM-o 5.5 实时 WebSocket。
+1. 浏览器浮窗通过 `POST /api/omni-fish/v4/start` 启动会话，Host 连上 MiniCPM-o 5.5 实时 WebSocket。
 2. 说话/看画面 → Host 上行音频与视频帧；omni 的语音与转写下行播报。
 3. omni 认为需要外部执行时调用 `delegate_task`：
    - 主任务（兼容路径）：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
@@ -73,7 +73,7 @@ flowchart LR
    dsh plugin --profile <your-profile> add /path/to/omni-fish
    ```
 2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
-3. 打开某个会话，在右侧栏的 `+` / guide 菜单中打开 **omni-fish** 面板（标签页会出现在右侧 side app tabs 中）。
+3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 浮窗（可收起为圆球）；不再需要从右侧栏打开。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
 
@@ -114,10 +114,9 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 可选字段（Host 读取）：`systemPrompt`（默认系统提示词）、`quality`（`'sd'` | `'hd'`，摄像头帧质量）、`tools`（默认 `true`）、`decodingPolicy`（默认 `raise_protocol_error`）、`maxSpokenTokens`（`session.init.max_spoken_tokens`，默认 `256`）、`ttsPromptShape`（`'audioRef'` 默认 / `'raw'`：`tts_prompt_audio` 的线上形状）、`init`（对象：整段覆盖 `session.init` payload）。
 
-### 设置页（面板内）
+### 设置卡片（浮窗内）
 
-- **服务连接**：只读显示当前 endpoint。
-- **API Key**：输入后保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
+- **服务连接**：一张合并卡片，包含只读 endpoint 与 API Key 输入；Key 保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
 - **声音**：`refAudioLang`（中文 / English，内置音色）；「高级 · 私有化部署」折叠区（默认收起）里是 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16，音色克隆）——**需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点会忽略它**；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
 - **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
@@ -133,11 +132,11 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 ## 使用
 
-1. 打开右侧栏 **omni-fish** 面板。
+1. 点击右下角 **omni-fish** 浮窗圆球（或展开浮窗）。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
-5. 在「**对话**」tab 只看 omni 最新一条回复（居中显示）；完整 transcript 与**任务列表**在「**消息详情**」tab。
+5. 浮窗主视图显示圆球与 omni 最新一条回复；完整 transcript 与**任务列表**在「**消息详情**」卡片中。
 6. 任务入口按训练版 `delegate_task` 使用：直接提出需求即可，追加/换题时把完整要求写进 `message`；主 agent 完成后会调用 `omni_reply` 工具，把结果通过这次 `delegate_task` 的 tool_result 返回给 omni 转述（末尾带 `[task_id]`）。
    - 兼容路径：旧版「…，独立执行」与 `task_id` 追加仍可用，但不在训练版工具定义中。
 7. 刷新/重载/重启后：历史仍在；再次开始通话时，新会话会带上此前对话历史，上下文连贯。
@@ -149,7 +148,7 @@ omni-fish/
 ├─ index.js                 # 兼容旧宿主入口的薄桥：export * from './dist/index.js'
 ├─ src/
 │  ├─ index.ts              # Host 插件：MiniCPM 客户端、任务、历史、HTTP 路由
-│  ├─ client.ts             # 右侧面板（对话 / 消息详情 / 设置）
+│  ├─ client.ts             # 浮窗（圆球 + 悬浮控件 + 消息详情/设置卡片）
 │  ├─ globals.d.ts          # client 构建的全局类型声明
 │  └─ lib/
 │     ├─ minicpm-client.ts  # semantic-v5 实时协议最小 WebSocket 客户端

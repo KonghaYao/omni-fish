@@ -1,9 +1,9 @@
 "use strict";
 /**
- * omni-fish — client half：右侧面板（仿 MiniCPM-o 5.5 App）。
+ * omni-fish — client half：应用内浮动窗口（仿 MiniCPM-o 5.5 App）。
  *
- * 注册一个「omni-fish」tab（对齐 ui-sidebar-browser 的两阶段模式），
- * 面板提供：顶部栏 / 对话 tab（CSS orb + 状态 + transcript 空态）/ 底部通话栏 / 设置 tab。
+ * 通过 shell.overlay 注册一个 frame-wide 浮窗（overlay 根节点 click-through），
+ * 浮窗提供：可拖拽/折叠的 orb 窗口 / 消息详情与设置卡片 / 底部通话栏。
  * 已接入：麦克风采集（16kHz PCM16 → WS）、摄像头 1fps JPEG（WS）、omni 24kHz 语音播放。
  *
  * orb 的 WebGL 玻璃球与极光丝带实现移植自 Wensity UI 的 Siri Orb 组件
@@ -17,8 +17,10 @@ window.__ModuleLoader__.load({
         const React = require('react');
         const h = React.createElement;
         const { useState, useEffect, useRef } = React;
-        const ID = '@konghaoyao/omni-fish';
-        const KIND = 'omni-fish';
+        const FLOATING_OVERLAY_ID = 'omni-fish.floating';
+        const FLOATING_ORDER = 100;
+        const FLOAT_PREFS_KEY = 'ofish.floating.v1';
+        const FLOAT_NARROW_QUERY = '(max-width: 1180px)';
         const IS_DESKTOP = typeof window !== 'undefined' && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
         // ---- 主题 token（带 fallback） ----
         const C = {
@@ -709,6 +711,197 @@ window.__ModuleLoader__.load({
   .ofish-orb-ripple { display: none; }
   .ofish-cta, .ofish-btn--primary { transition: none; }
 }
+
+/* ---------- 应用内浮动窗口（shell.overlay） ---------- */
+.ofish-floating {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background: none;
+}
+.ofish-floating .ofish-window {
+  position: absolute; right: 18px; bottom: 18px;
+  display: flex; flex-direction: column;
+  width: 372px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px);
+  pointer-events: auto;
+  background: none;
+  overflow: visible;
+}
+.ofish-window-shell {
+  position: relative; display: flex; flex-direction: column;
+  width: 100%; max-height: calc(100vh - 24px); min-height: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: radial-gradient(120% 60% at 50% 0%, rgba(37,99,235,.10) 0%, rgba(37,99,235,0) 70%), var(--dsw-alias-bg-base,#fff);
+  box-shadow: 0 18px 48px rgba(15,23,42,.22), 0 2px 8px rgba(15,23,42,.08);
+  pointer-events: auto;
+}
+
+/* 头部是拖动把手；按钮不参与拖动 */
+.ofish-floating .ofish-header { cursor: grab; touch-action: none; user-select: none; }
+.ofish-floating .ofish-header:active { cursor: grabbing; }
+.ofish-floating .ofish-header button { cursor: pointer; }
+.ofish-float-iconbtn {
+  width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.ofish-float-iconbtn:hover { border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2)); color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-float-iconbtn.is-active {
+  background: rgba(37,99,235,.12);
+  border-color: rgba(37,99,235,.24);
+  color: var(--ofish-accent,#2563eb);
+}
+
+/* orb 作为紧凑主角；摄像头/屏幕控制围绕它 */
+.ofish-orb-hero {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.ofish-orb-controls { display: flex; align-items: flex-start; justify-content: center; gap: 14px; }
+.ofish-orb-control-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.ofish-orb-control {
+  width: 36px; height: 36px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  cursor: pointer;
+  transition: transform .15s ease, background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.ofish-orb-control:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  color: var(--dsw-alias-label-primary,#1f2329);
+  transform: translateY(-1px);
+}
+.ofish-orb-control.is-on {
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(37,99,235,.28);
+}
+.ofish-orb-control:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.ofish-orb-control-label {
+  font-size: 10px; line-height: 1.3; white-space: nowrap;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-orb-control-wrap.is-on .ofish-orb-control-label { color: var(--ofish-accent,#2563eb); font-weight: 600; }
+.ofish-launcher-call {
+  position: absolute; right: -6px; bottom: -4px; z-index: 4;
+  width: 32px; height: 32px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--ofish-accent,#2563eb);
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15,23,42,.18);
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.ofish-launcher-call:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(15,23,42,.22); }
+.ofish-launcher-call:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+.ofish-launcher-badge {
+  position: absolute; top: 2px; right: 2px; z-index: 5;
+  width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  box-shadow: 0 2px 6px rgba(15,23,42,.18);
+  pointer-events: none;
+  transform: rotate(180deg);
+}
+.ofish-session-warning {
+  display: flex; align-items: flex-start; gap: 6px;
+  max-width: 100%; padding: 5px 8px; border-radius: 9px;
+  border: 1px solid rgba(210,63,63,.24);
+  background: rgba(210,63,63,.08);
+  color: var(--dsw-alias-state-error-primary,#d23f3f);
+  font-size: 10.5px; line-height: 1.4; text-align: left;
+}
+
+/* 对话区：去掉原全高居中的大留白，orb + 最新回复紧凑排列 */
+.ofish-float-chat { flex: 0 0 auto; min-height: 0; overflow: hidden; }
+.ofish-float-chat .ofish-chat-group { margin: 0; width: 100%; gap: 0; }
+.ofish-float-chat .ofish-orb-area { padding: 14px 16px 10px; gap: 8px; }
+.ofish-float-chat .ofish-orb-wrap { width: 148px; }
+.ofish-float-chat .ofish-latest-reply {
+  flex: 0 0 auto; max-height: 96px; padding: 4px 14px 10px; overflow-y: auto;
+}
+.ofish-float-tip {
+  padding: 0 18px 10px;
+  font-size: 11.5px; line-height: 1.5; text-align: center;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+
+/* 消息详情/设置独立卡片：宽屏时贴在 orb 窗口左侧，不遮挡 orb */
+.ofish-float-cards {
+  position: absolute; right: calc(100% + 14px); bottom: 0;
+  display: flex; align-items: flex-end; gap: 14px;
+  pointer-events: none;
+}
+.ofish-float-card {
+  display: flex; flex-direction: column;
+  width: 360px; max-width: min(360px, calc(100vw - 32px)); max-height: min(72vh, 640px); min-height: 0;
+  border-radius: 18px;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: radial-gradient(120% 60% at 50% 0%, rgba(37,99,235,.08) 0%, rgba(37,99,235,0) 70%), var(--dsw-alias-bg-base,#fff);
+  box-shadow: 0 14px 38px rgba(15,23,42,.20), 0 2px 6px rgba(15,23,42,.06);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.ofish-float-card-header {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 10px 9px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+}
+.ofish-float-card-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 650; color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-float-card-close {
+  width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 8px; border: none; background: transparent;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  cursor: pointer;
+}
+.ofish-float-card-close:hover { background: var(--dsw-alias-bg-layer-2,#f5f6fa); color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-float-card-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ofish-float-card-body > .ofish-chat { flex: 1; min-height: 0; }
+.ofish-float-card-body > .ofish-settings { flex: 1; min-height: 0; overflow-y: auto; }
+.ofish-float-card-body .ofish-list { flex: 1; min-height: 0; }
+
+/* 窄屏：卡片进入窗口流内，一次只保留一张；宽屏卡片仍在左侧浮层 */
+.ofish-floating.is-narrow .ofish-window { overflow-y: auto; }
+.ofish-floating.is-narrow .ofish-float-cards {
+  position: static; right: auto; bottom: auto;
+  align-items: stretch; justify-content: stretch;
+  padding: 8px 10px 10px;
+  pointer-events: auto;
+}
+.ofish-floating.is-narrow .ofish-float-card { width: 100%; max-width: none; max-height: 48vh; }
+
+/* 折叠：窗口缩成 orb launcher；保留 orb DOM 与通话/媒体状态 */
+.ofish-floating.is-collapsed .ofish-window {
+  width: auto; max-width: none; max-height: none; overflow: visible;
+}
+.ofish-floating.is-collapsed .ofish-window-shell {
+  width: auto; max-height: none; overflow: visible;
+  border-color: transparent; border-radius: 0;
+  background: transparent; box-shadow: none;
+}
+.ofish-floating.is-collapsed .ofish-orb-area { padding: 0; gap: 0; }
+.ofish-floating.is-collapsed .ofish-orb-hero { gap: 0; }
+.ofish-floating.is-collapsed .ofish-orb-wrap { width: 76px; }
+.ofish-floating.is-collapsed .ofish-cam-preview { display: none; }
 `;
         // ---- 内联 SVG 图标 ----
         function svg(size, children) {
@@ -740,6 +933,10 @@ window.__ModuleLoader__.load({
         const iconAlert = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }), h('path', { d: 'M12 9v4M12 17h.01' })));
         const iconCamera = (size) => svg(size || 13, h(React.Fragment, null, h('path', { d: 'M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z' }), h('circle', { cx: 12, cy: 13, r: 3.2 })));
         const iconScreen = (size) => svg(size || 13, h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }), h('path', { d: 'M8 20h8M12 16v4' })));
+        const iconSettings = (size) => svg(size || 15, h(React.Fragment, null, h('path', {
+            d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
+        }), h('circle', { cx: 12, cy: 12, r: 3 })));
+        const iconClose = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M6 6l12 12M18 6L6 18' })));
         const iconLock = (size) => svg(size || 12, h(React.Fragment, null, h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' })));
         // ---- orb 内部极光丝带：Canvas 2D 绘制（液态丝带，接近参考图的白色玻璃球） ----
         const ORB_PALETTES = {
@@ -1687,16 +1884,6 @@ void main() {
             return h('div', { ref, className: 'ofish-orb-canvas-host', 'aria-hidden': 'true' });
         }
         // ---- 通用小控件 ----
-        function Switch({ checked, onChange, label }) {
-            return h('button', {
-                type: 'button',
-                role: 'switch',
-                'aria-checked': !!checked,
-                'aria-label': label,
-                className: 'ofish-switch' + (checked ? ' is-on' : ''),
-                onClick: () => onChange(!checked),
-            }, h('span', { className: 'ofish-switch-thumb' }));
-        }
         function Segmented({ value, options, onChange, compact }) {
             return h('div', {
                 className: 'ofish-seg' + (compact ? ' ofish-seg--compact' : ''),
@@ -1713,9 +1900,75 @@ void main() {
                 ? h('div', { className: 'ofish-card-head' }, h('span', { className: 'ofish-card-title' }, title), extra ? h('span', { className: 'ofish-card-extra' }, extra) : null)
                 : null, h('div', { className: 'ofish-card-body' }, children));
         }
-        function OmniFishBody(props) {
-            const panelSessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
-            const [tab, setTab] = useState('chat');
+        function readFloatingPrefs() {
+            if (typeof window === 'undefined' || !window.localStorage)
+                return {};
+            try {
+                const raw = window.localStorage.getItem(FLOAT_PREFS_KEY);
+                if (!raw)
+                    return {};
+                const value = JSON.parse(raw);
+                return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+            }
+            catch {
+                return {};
+            }
+        }
+        // overlay 没有 ownerProps.sessionId：从标准 useSessions 里取 retainedBy.mainView > 0 的活动会话。
+        function selectCurrentSession(state) {
+            if (!state || typeof state !== 'object' || !state.byId) {
+                return { id: '', title: '', phase: 'pending' };
+            }
+            const isCurrent = (summary) => !!(summary && summary.retainedBy && summary.retainedBy.mainView && summary.retainedBy.mainView > 0);
+            let id = '';
+            if (Array.isArray(state.ids)) {
+                for (const candidate of state.ids) {
+                    if (isCurrent(state.byId[candidate])) {
+                        id = String(candidate);
+                        break;
+                    }
+                }
+            }
+            if (id === '') {
+                for (const candidate of Object.keys(state.byId)) {
+                    if (isCurrent(state.byId[candidate])) {
+                        id = candidate;
+                        break;
+                    }
+                }
+            }
+            const summary = id !== '' ? state.byId[id] : null;
+            return {
+                id,
+                title: summary && typeof summary.displayTitle === 'string' ? summary.displayTitle : '',
+                phase: state.phase === 'ready' ? 'ready' : 'pending',
+            };
+        }
+        function sameSessionInfo(left, right) {
+            return left.id === right.id && left.title === right.title && left.phase === right.phase;
+        }
+        function OmniFishFloating(props) {
+            const sessionInfo = props.useSessions(selectCurrentSession, sameSessionInfo);
+            const activePanelId = props.usePanelInfo((state) => state.activePanelId);
+            const initialPrefsRef = useRef(null);
+            if (initialPrefsRef.current === null)
+                initialPrefsRef.current = readFloatingPrefs();
+            const initialPrefs = initialPrefsRef.current;
+            const [collapsed, setCollapsed] = useState(initialPrefs.collapsed === true);
+            const [messagesOpen, setMessagesOpen] = useState(false);
+            const [settingsOpen, setSettingsOpen] = useState(false);
+            const [position, setPosition] = useState(() => {
+                if (typeof initialPrefs.right === 'number' &&
+                    Number.isFinite(initialPrefs.right) &&
+                    typeof initialPrefs.bottom === 'number' &&
+                    Number.isFinite(initialPrefs.bottom)) {
+                    return { right: initialPrefs.right, bottom: initialPrefs.bottom };
+                }
+                return null;
+            });
+            const [isNarrow, setIsNarrow] = useState(typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+                ? window.matchMedia(FLOAT_NARROW_QUERY).matches
+                : false);
             const [config, setConfig] = useState({
                 endpoint: '',
                 refAudioLang: 'zh',
@@ -1738,6 +1991,10 @@ void main() {
                 tasks: [],
                 lastError: null,
             });
+            const [statusLoaded, setStatusLoaded] = useState(false);
+            const [callSessionId, setCallSessionId] = useState('');
+            const [callVideoMode, setCallVideoMode] = useState(false);
+            const [configLoaded, setConfigLoaded] = useState(false);
             const [lang, setLang] = useState('zh');
             const [video, setVideo] = useState(false);
             const [quality, setQuality] = useState('sd');
@@ -1772,8 +2029,42 @@ void main() {
             const screenRef = useRef(null);
             const playRef = useRef(null);
             const msgListRef = useRef(null);
+            const rootRef = useRef(null);
+            const windowRef = useRef(null);
+            const dragRef = useRef(null);
+            const startedCallRef = useRef(false);
+            const wasConnectedRef = useRef(false);
             const qualityRef = useRef(quality);
             qualityRef.current = quality;
+            const videoLocked = (status.connected || starting || status.status === 'connecting') && !callVideoMode;
+            const videoControlsLocked = !statusLoaded || videoLocked;
+            const videoControlReason = !statusLoaded
+                ? '正在检查通话状态…'
+                : videoLocked
+                    ? status.connected && !configLoaded
+                        ? '正在确认通话模式…'
+                        : '语音通话中不能开启视频：请结束通话后重新以视频模式开始。'
+                    : '';
+            const startReady = statusLoaded && sessionInfo.phase === 'ready' && sessionInfo.id !== '';
+            const startBlockedReason = !statusLoaded
+                ? '正在检查通话状态…'
+                : sessionInfo.phase !== 'ready'
+                    ? '正在加载会话…'
+                    : sessionInfo.id === ''
+                        ? '没有活动会话'
+                        : '';
+            const activeCallSessionId = status.connected && typeof status.sessionId === 'string' ? status.sessionId : '';
+            const sessionBindingMismatch = statusLoaded &&
+                status.connected &&
+                activeCallSessionId !== '' &&
+                callSessionId !== '' &&
+                activeCallSessionId !== callSessionId;
+            const sessionSwitchedDuringCall = statusLoaded &&
+                status.connected &&
+                activeCallSessionId !== '' &&
+                sessionInfo.phase === 'ready' &&
+                sessionInfo.id !== '' &&
+                activeCallSessionId !== sessionInfo.id;
             // 挂载时拉配置
             useEffect(() => {
                 let alive = true;
@@ -1784,7 +2075,7 @@ void main() {
                         return;
                     setConfig(c);
                     setLang(c.refAudioLang === 'en' ? 'en' : 'zh');
-                    setVideo(c.video === true);
+                    // 摄像头/屏幕共享默认关闭：config.video 只作为通话模式提示，不自动打开摄像头。
                     setQuality(c.quality === 'hd' ? 'hd' : 'sd');
                     setSysPrompt(typeof c.systemPrompt === 'string' && c.systemPrompt.trim() !== ''
                         ? c.systemPrompt
@@ -1793,6 +2084,7 @@ void main() {
                             : '');
                     setVoiceLang(c.refAudioLang === 'en' ? 'en' : 'zh');
                     setVoiceRef(typeof c.voiceRef === 'string' ? c.voiceRef : '');
+                    setConfigLoaded(true);
                 })
                     .catch(() => { });
                 return () => {
@@ -1806,8 +2098,10 @@ void main() {
                     fetch('/api/omni-fish/v4/status')
                         .then((r) => (r.ok ? r.json() : null))
                         .then((s) => {
-                        if (alive && s && typeof s === 'object' && !Array.isArray(s))
+                        if (alive && s && typeof s === 'object' && !Array.isArray(s)) {
                             setStatus(s);
+                            setStatusLoaded(true);
+                        }
                     })
                         .catch(() => { });
                 };
@@ -1822,11 +2116,100 @@ void main() {
                 fetch('/api/omni-fish/v4/status')
                     .then((r) => (r.ok ? r.json() : null))
                     .then((s) => {
-                    if (s && typeof s === 'object' && !Array.isArray(s))
+                    if (s && typeof s === 'object' && !Array.isArray(s)) {
                         setStatus(s);
+                        setStatusLoaded(true);
+                    }
                 })
                     .catch(() => { });
             };
+            // 通话模式在开始时固定；server /status 目前没有 activeVideo，重挂载时用 config.video 推断。
+            useEffect(() => {
+                if (!statusLoaded)
+                    return;
+                if (status.connected) {
+                    wasConnectedRef.current = true;
+                    if (!startedCallRef.current) {
+                        setCallVideoMode(config.video === true);
+                        if (typeof status.sessionId === 'string' && status.sessionId !== '') {
+                            setCallSessionId(status.sessionId);
+                        }
+                    }
+                    return;
+                }
+                if (wasConnectedRef.current) {
+                    wasConnectedRef.current = false;
+                    startedCallRef.current = false;
+                    setCallVideoMode(false);
+                }
+            }, [status.connected, statusLoaded, status.sessionId, config.video]);
+            // 卡片默认关闭；仅在挂载后恢复上次打开状态（避免组件渲染初始状态就被持久化值打开）。
+            useEffect(() => {
+                if (initialPrefs.messagesOpen === true)
+                    setMessagesOpen(true);
+                if (initialPrefs.settingsOpen === true)
+                    setSettingsOpen(true);
+            }, []);
+            // 持久化折叠状态、卡片开关与浮窗几何。
+            useEffect(() => {
+                try {
+                    window.localStorage.setItem(FLOAT_PREFS_KEY, JSON.stringify({
+                        collapsed,
+                        messagesOpen,
+                        settingsOpen,
+                        right: position ? position.right : undefined,
+                        bottom: position ? position.bottom : undefined,
+                    }));
+                }
+                catch {
+                    /* 忽略：隐私模式或 localStorage 不可用 */
+                }
+            }, [collapsed, messagesOpen, settingsOpen, position]);
+            useEffect(() => {
+                if (typeof window === 'undefined' || typeof window.matchMedia !== 'function')
+                    return undefined;
+                const query = window.matchMedia(FLOAT_NARROW_QUERY);
+                const sync = () => setIsNarrow(query.matches);
+                sync();
+                if (typeof query.addEventListener === 'function') {
+                    query.addEventListener('change', sync);
+                    return () => query.removeEventListener('change', sync);
+                }
+                if (typeof query.addListener === 'function') {
+                    query.addListener(sync);
+                    return () => query.removeListener(sync);
+                }
+                return undefined;
+            }, []);
+            // 窄屏只保留一张卡片，避免消息详情与设置互相遮挡。
+            useEffect(() => {
+                if (isNarrow && messagesOpen && settingsOpen)
+                    setSettingsOpen(false);
+            }, [isNarrow, messagesOpen, settingsOpen]);
+            // 浮窗只允许落在 overlay frame 内，避免拖动/缩放后跑出可见区域。
+            useEffect(() => {
+                const clamp = () => {
+                    setPosition((p) => {
+                        if (!p)
+                            return p;
+                        const root = rootRef.current;
+                        const win = windowRef.current;
+                        if (!root || !win)
+                            return p;
+                        const rootRect = root.getBoundingClientRect();
+                        const winRect = win.getBoundingClientRect();
+                        const margin = 8;
+                        const maxRight = Math.max(margin, rootRect.width - winRect.width - margin);
+                        const maxBottom = Math.max(margin, rootRect.height - winRect.height - margin);
+                        const right = Math.min(Math.max(margin, p.right), maxRight);
+                        const bottom = Math.min(Math.max(margin, p.bottom), maxBottom);
+                        return right === p.right && bottom === p.bottom ? p : { right, bottom };
+                    });
+                };
+                clamp();
+                window.addEventListener('resize', clamp);
+                return () => window.removeEventListener('resize', clamp);
+            }, [collapsed, messagesOpen, settingsOpen, isNarrow]);
             const runAction = (path, body = undefined) => {
                 if (starting)
                     return;
@@ -1854,20 +2237,39 @@ void main() {
                     return;
                 if (status.connected) {
                     runAction('/api/omni-fish/v4/stop');
+                    return;
                 }
-                else {
-                    runAction('/api/omni-fish/v4/start', {
-                        video: videoMode,
-                        lang,
-                        tools: true,
-                        quality,
-                        sessionId: panelSessionId,
-                    });
+                if (!statusLoaded) {
+                    setLocalError('正在检查通话状态，请稍候再开始。');
+                    return;
                 }
+                if (sessionInfo.phase !== 'ready') {
+                    setLocalError('正在加载会话，请稍候再开始。');
+                    return;
+                }
+                if (!sessionInfo.id) {
+                    setLocalError('没有活动会话，无法开始通话。请先打开一个对话。');
+                    return;
+                }
+                startedCallRef.current = true;
+                setCallVideoMode(videoMode);
+                setCallSessionId(sessionInfo.id);
+                setConfig((c) => Object.assign({}, c, { video: videoMode }));
+                runAction('/api/omni-fish/v4/start', {
+                    video: videoMode,
+                    lang,
+                    tools: true,
+                    quality,
+                    sessionId: sessionInfo.id,
+                });
             };
-            // 未连接时点击 orb 即可开始通话（连接中/已连接时 no-op，避免重复 start）
+            // 展开的 orb 点击开始/结束通话；折叠后的 orb 是 launcher，点击展开。
             const onOrbClick = () => {
-                if (status.connected || starting)
+                if (collapsed) {
+                    setCollapsed(false);
+                    return;
+                }
+                if (starting)
                     return;
                 onMainClick();
             };
@@ -2094,8 +2496,8 @@ void main() {
                     return;
                 }
                 // 视频帧只会在 omni/视频模式会话里被接受；已连接的音频模式会话无法中途切换。
-                if (status.connected && !video) {
-                    setLocalError('屏幕共享需要视频模式：请先结束通话，再以视频模式开始通话。');
+                if (videoControlsLocked) {
+                    setLocalError(videoControlReason || '语音通话中不能开启屏幕共享。');
                     return;
                 }
                 setLocalError(null);
@@ -2156,8 +2558,8 @@ void main() {
                     }
                     screenRef.current = { stream, video: videoEl, canvas, timer };
                     setScreenOn(true);
-                    // 屏幕优先于摄像头：停掉摄像头采集，释放设备；关闭屏幕共享后若 video 仍开则自动恢复。
-                    stopCamera();
+                    // 屏幕优先于摄像头：摄像头预览保持运行，但 sendFrame 在 screenRef 存在时跳过摄像头帧；
+                    // 关闭屏幕共享后无需重启摄像头即可恢复发送（保留当前“屏幕共享期间保留摄像头预览”的行为）。
                 }
                 catch (error) {
                     const name = (error && error.name) || '';
@@ -2174,6 +2576,30 @@ void main() {
                     }
                     setLocalError('屏幕共享失败：' + (error && error.message ? String(error.message) : name || '未知错误'));
                 }
+            };
+            const toggleCamera = (on) => {
+                if (on && videoControlsLocked) {
+                    setLocalError(videoControlReason || '当前无法开启摄像头。');
+                    return;
+                }
+                if (on) {
+                    setVideo(true);
+                    if (!camRef.current)
+                        void startCamera();
+                    return;
+                }
+                setVideo(false);
+                stopCamera();
+            };
+            const toggleScreen = (on) => {
+                if (on && videoControlsLocked) {
+                    setLocalError(videoControlReason || '当前无法开启屏幕共享。');
+                    return;
+                }
+                if (on)
+                    void startScreenShare();
+                else
+                    stopScreen();
             };
             const startMic = async () => {
                 if (micRef.current)
@@ -2504,18 +2930,21 @@ void main() {
             const connected = !!status.connected;
             const lastError = localError || avError || status.lastError || null;
             const langLabel = lang === 'en' ? 'English' : '中文';
-            const statusLabel = STATUS_LABELS[status.status] || (connected ? '已连接' : '未连接');
-            const activeStatus = connected ||
-                status.status === 'connecting' ||
-                status.status === 'queue' ||
-                status.status === 'listening' ||
-                status.status === 'running-agent';
-            // transcript 更新时自动滚到底部（只在消息详情 tab 滚动）
+            const statusLabel = !statusLoaded
+                ? '正在检查…'
+                : STATUS_LABELS[status.status] || (connected ? '已连接' : '未连接');
+            const activeStatus = statusLoaded &&
+                (connected ||
+                    status.status === 'connecting' ||
+                    status.status === 'queue' ||
+                    status.status === 'listening' ||
+                    status.status === 'running-agent');
+            // transcript 更新时自动滚到底部（只在消息详情卡片打开时滚动）
             useEffect(() => {
-                const el = tab === 'messages' ? msgListRef.current : null;
+                const el = messagesOpen ? msgListRef.current : null;
                 if (el)
                     el.scrollTop = el.scrollHeight;
-            }, [transcript.length, tab]);
+            }, [transcript.length, messagesOpen]);
             const renderRow = (m, i) => {
                 const role = m && m.role;
                 const label = ROLE_LABELS[role] || role || '消息';
@@ -2547,21 +2976,109 @@ void main() {
                 }
                 return null;
             })();
-            const tabBtn = (key, label) => h('button', {
-                key,
+            const sessionTitle = sessionInfo.id ? sessionInfo.title || sessionInfo.id : '';
+            const sessionSubtitle = sessionInfo.phase !== 'ready' ? '正在加载会话…' : sessionInfo.id ? '会话 · ' + sessionTitle : '没有活动会话';
+            const sessionHint = activePanelId !== null
+                ? '当前显示全局面板；通话仍绑定最近的会话'
+                : '当前会话绑定：' + (sessionTitle || '未选择');
+            const toggleMessagesCard = () => {
+                const next = !messagesOpen;
+                setMessagesOpen(next);
+                if (next && isNarrow)
+                    setSettingsOpen(false);
+            };
+            const toggleSettingsCard = () => {
+                const next = !settingsOpen;
+                setSettingsOpen(next);
+                if (next && isNarrow)
+                    setMessagesOpen(false);
+            };
+            const onHeaderPointerDown = (event) => {
+                if (event.button !== undefined && event.button !== 0)
+                    return;
+                const target = event.target;
+                if (target && typeof target.closest === 'function' && target.closest('button, input, textarea, select, a'))
+                    return;
+                const root = rootRef.current;
+                const win = windowRef.current;
+                if (!root || !win)
+                    return;
+                const rootRect = root.getBoundingClientRect();
+                const winRect = win.getBoundingClientRect();
+                dragRef.current = {
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    startRight: rootRect.right - winRect.right,
+                    startBottom: rootRect.bottom - winRect.bottom,
+                };
+                try {
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                }
+                catch {
+                    /* 忽略 */
+                }
+                event.preventDefault();
+            };
+            const onHeaderPointerMove = (event) => {
+                const drag = dragRef.current;
+                if (!drag || drag.pointerId !== event.pointerId)
+                    return;
+                const root = rootRef.current;
+                const win = windowRef.current;
+                if (!root || !win)
+                    return;
+                const rootRect = root.getBoundingClientRect();
+                const winRect = win.getBoundingClientRect();
+                const margin = 8;
+                const maxRight = Math.max(margin, rootRect.width - winRect.width - margin);
+                const maxBottom = Math.max(margin, rootRect.height - winRect.height - margin);
+                const right = Math.min(Math.max(margin, drag.startRight - (event.clientX - drag.startX)), maxRight);
+                const bottom = Math.min(Math.max(margin, drag.startBottom - (event.clientY - drag.startY)), maxBottom);
+                setPosition({ right, bottom });
+            };
+            const endHeaderDrag = (event) => {
+                const drag = dragRef.current;
+                if (!drag)
+                    return;
+                if (event && drag.pointerId !== event.pointerId)
+                    return;
+                dragRef.current = null;
+                try {
+                    if (event && event.currentTarget && typeof event.currentTarget.releasePointerCapture === 'function') {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                    }
+                }
+                catch {
+                    /* 忽略 */
+                }
+            };
+            const cardButton = (id, label, open, icon, controls, onToggle) => h('button', {
+                id,
                 type: 'button',
-                role: 'tab',
-                'aria-selected': tab === key,
-                className: 'ofish-tab' + (tab === key ? ' is-active' : ''),
-                onClick: () => setTab(key),
-            }, label);
-            const topBar = h('header', { className: 'ofish-header' }, h('div', { className: 'ofish-header-top' }, h('div', { className: 'ofish-title-wrap' }, h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'), h('div', { className: 'ofish-subtitle' }, connected ? '实时通话进行中' : '全模态实时对话')), h('div', { className: 'ofish-header-actions' }, h('button', {
+                className: 'ofish-float-iconbtn' + (open ? ' is-active' : ''),
+                title: (open ? '关闭' : '打开') + label,
+                'aria-label': (open ? '关闭' : '打开') + label,
+                'aria-pressed': open,
+                'aria-controls': controls,
+                'aria-expanded': open,
+                onClick: onToggle,
+            }, icon);
+            const topBar = h('header', {
+                className: 'ofish-header',
+                title: '拖动浮窗',
+                onPointerDown: onHeaderPointerDown,
+                onPointerMove: onHeaderPointerMove,
+                onPointerUp: endHeaderDrag,
+                onPointerCancel: endHeaderDrag,
+                onLostPointerCapture: endHeaderDrag,
+            }, h('div', { className: 'ofish-header-top' }, h('div', { className: 'ofish-title-wrap' }, h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'), h('div', { className: 'ofish-subtitle', title: sessionHint }, sessionSubtitle)), h('div', { className: 'ofish-header-actions' }, cardButton('ofish-open-messages', '消息详情', messagesOpen, iconChat(15), 'ofish-card-messages', toggleMessagesCard), cardButton('ofish-open-settings', '设置', settingsOpen, iconSettings(15), 'ofish-card-settings', toggleSettingsCard), h('button', {
                 type: 'button',
-                className: 'ofish-lang-btn',
-                title: '切换通话语言（当前：' + langLabel + '）',
-                'aria-label': '切换通话语言，当前' + langLabel,
-                onClick: () => setLang((v) => (v === 'zh' ? 'en' : 'zh')),
-            }, iconGlobe(13), h('span', null, langLabel), iconChevron(10)))), h('div', { className: 'ofish-tabs', role: 'tablist' }, tabBtn('chat', '对话'), tabBtn('messages', '消息详情'), tabBtn('settings', '设置')));
+                className: 'ofish-float-iconbtn',
+                title: '折叠为 orb',
+                'aria-label': '折叠为 orb',
+                onClick: () => setCollapsed(true),
+            }, iconChevron(14)))));
             const orbState = !connected
                 ? 'idle'
                 : speaking
@@ -2573,19 +3090,41 @@ void main() {
                             : status.status === 'connecting'
                                 ? 'connecting'
                                 : 'listening';
-            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', {
-                className: 'ofish-orb-wrap' + (connected ? ' is-live' : '') + (!connected && !starting ? ' is-clickable' : ''),
+            const orbLocked = collapsed ? false : starting || (!connected && !startReady);
+            const orbClickable = !orbLocked;
+            const orbLabel = collapsed
+                ? '展开 omni-fish 浮窗'
+                : connected
+                    ? '结束通话'
+                    : startReady
+                        ? videoMode
+                            ? '开始视频通话'
+                            : '开始语音通话'
+                        : startBlockedReason || '正在检查通话状态…';
+            const orbTitle = collapsed
+                ? '点击展开 omni-fish 浮窗'
+                : connected
+                    ? '点击结束通话'
+                    : startReady
+                        ? '点击开始通话'
+                        : startBlockedReason || '正在检查通话状态…';
+            const orbWrap = h('div', {
+                className: 'ofish-orb-wrap' +
+                    (connected ? ' is-live' : '') +
+                    (orbClickable ? ' is-clickable' : '') +
+                    (collapsed ? ' is-launcher ofish-orb-launcher' : ''),
                 'data-state': orbState,
                 role: 'button',
                 tabIndex: 0,
-                'aria-label': connected ? '通话中' : '开始通话',
-                'aria-disabled': connected || starting ? 'true' : undefined,
-                title: connected ? '通话已连接' : '点击 orb 开始通话',
+                'aria-label': orbLabel,
+                'aria-disabled': orbLocked ? 'true' : undefined,
+                title: orbTitle,
                 onClick: onOrbClick,
                 onKeyDown: (e) => {
                     if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
                         e.preventDefault();
-                        onOrbClick();
+                        if (!orbLocked)
+                            onOrbClick();
                     }
                 },
             }, h('div', {
@@ -2595,27 +3134,82 @@ void main() {
                     WebkitClipPath: 'circle(50% at 50% 50%)',
                     borderRadius: '50%',
                 },
-            }, h(OrbCanvas, { state: orbState }))), h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel)));
-            const emptyState = h('div', { className: 'ofish-empty' }, h('div', { className: 'ofish-empty-icon' }, iconChat(20)), h('div', { className: 'ofish-empty-title' }, '准备就绪，开始对话吧'), h('div', { className: 'ofish-empty-desc' }, '点击下方“' +
-                (videoMode ? '开始视频通话' : '开始语音通话') +
-                '”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'), h('div', { className: 'ofish-empty-pills' }, h('span', { className: 'ofish-pill' }, '语言 · ' + langLabel), h('span', { className: 'ofish-pill' }, videoMode ? '视频模式' : '语音模式'), h('span', { className: 'ofish-pill' }, quality === 'hd' ? '高清' : '普通')));
+            }, h(OrbCanvas, { state: orbState })), collapsed ? h('span', { className: 'ofish-launcher-badge', 'aria-hidden': 'true' }, iconChevron(12)) : null);
+            const cameraDisabled = videoControlsLocked && !video;
+            const cameraControl = h('div', { className: 'ofish-orb-control-wrap' + (video ? ' is-on' : '') }, h('button', {
+                type: 'button',
+                className: 'ofish-orb-control' + (video ? ' is-on' : ''),
+                'aria-label': video ? '关闭摄像头' : '开启摄像头',
+                'aria-pressed': video,
+                title: cameraDisabled
+                    ? videoControlReason || '当前无法开启摄像头。'
+                    : video
+                        ? '关闭摄像头；下次通话将使用语音模式'
+                        : '开启摄像头；下次通话将使用视频模式',
+                disabled: cameraDisabled,
+                onClick: () => toggleCamera(!video),
+            }, iconCamera(16)), h('span', { className: 'ofish-orb-control-label' }, '摄像头'));
+            const screenDisabled = videoControlsLocked && !screenOn;
+            const screenControl = h('div', { className: 'ofish-orb-control-wrap' + (screenOn ? ' is-on' : '') }, h('button', {
+                type: 'button',
+                className: 'ofish-orb-control' + (screenOn ? ' is-on' : ''),
+                'aria-label': screenOn ? '停止屏幕共享' : '开启屏幕共享',
+                'aria-pressed': screenOn,
+                title: screenDisabled
+                    ? videoControlReason || '当前无法开启屏幕共享。'
+                    : screenOn
+                        ? '停止屏幕共享'
+                        : '开启屏幕共享（通过浏览器选择器）',
+                disabled: screenDisabled,
+                onClick: () => toggleScreen(!screenOn),
+            }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
+            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, collapsed
+                ? h('button', {
+                    type: 'button',
+                    className: 'ofish-launcher-call',
+                    'aria-label': connected ? '结束通话' : '开始通话',
+                    title: connected
+                        ? '结束通话'
+                        : startReady
+                            ? videoMode
+                                ? '开始视频通话'
+                                : '开始语音通话'
+                            : startBlockedReason || '正在检查通话状态…',
+                    disabled: starting || (!connected && !startReady),
+                    onClick: onMainClick,
+                }, connected ? iconStop(15) : iconVideo(16))
+                : h('div', { className: 'ofish-orb-controls' }, cameraControl, screenControl)), !collapsed
+                ? h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel))
+                : null, !collapsed && (sessionBindingMismatch || sessionSwitchedDuringCall)
+                ? h('div', { className: 'ofish-session-warning', role: 'status' }, iconAlert(13), h('span', null, sessionBindingMismatch
+                    ? '服务端通话会话与启动时不一致；请结束通话后重新开始。'
+                    : '当前会话已切换；通话仍绑定原会话。'))
+                : null);
+            const tipText = !statusLoaded
+                ? '正在检查通话状态…'
+                : connected
+                    ? '通话进行中'
+                    : startReady
+                        ? '点击 orb 或下方按钮开始' + (videoMode ? '视频' : '语音') + '通话'
+                        : startBlockedReason;
+            const emptyState = h('div', { className: 'ofish-float-tip' }, tipText);
             const latestReplyBlock = latestReply
                 ? h('div', { className: 'ofish-latest-reply' }, h('div', { className: 'ofish-latest-reply-role' }, ROLE_LABELS[latestReply.role] || '最新回复'), h('div', { className: 'ofish-latest-reply-text' }, String(latestReply.text)))
                 : emptyState;
-            const chatPane = h('div', { className: 'ofish-chat ofish-chat--center' }, h('div', { className: 'ofish-chat-group' }, orbArea, latestReplyBlock));
+            const chatPane = h('div', { className: 'ofish-chat ofish-chat--center ofish-float-chat' }, h('div', { className: 'ofish-chat-group' }, orbArea, collapsed ? null : latestReplyBlock));
             const emptyMessages = h('div', { className: 'ofish-empty' }, h('div', { className: 'ofish-empty-icon' }, iconChat(20)), h('div', { className: 'ofish-empty-title' }, '暂无消息'), h('div', { className: 'ofish-empty-desc' }, 'omni 的对话、委派任务与 agent 结果都会显示在这里。'));
             const messagesPane = h('div', { className: 'ofish-chat' }, taskList, rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages);
-            const settingsPane = h('div', { className: 'ofish-settings ofish-scroll' }, h(Section, { title: '服务连接' }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '实时端点 endpoint'), h('input', {
+            const settingsPane = h('div', { className: 'ofish-settings ofish-scroll' }, h(Section, {
+                title: '服务连接',
+                extra: h('span', { className: 'ofish-tag' + (config.hasKey ? ' is-ok' : '') }, config.hasKey ? '已配置' : '未配置'),
+            }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '实时端点 endpoint'), h('input', {
                 type: 'text',
                 readOnly: true,
                 spellCheck: false,
                 className: 'ofish-input ofish-input--readonly',
                 value: config.endpoint || '',
                 placeholder: '未配置 endpoint',
-            }))), h(Section, {
-                title: 'API Key',
-                extra: h('span', { className: 'ofish-tag' + (config.hasKey ? ' is-ok' : '') }, config.hasKey ? '已配置' : '未配置'),
-            }, h('div', { className: 'ofish-inline' }, h('input', {
+            })), h('div', { className: 'ofish-divider' }), h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, 'API Key'), h('div', { className: 'ofish-inline' }, h('input', {
                 type: 'password',
                 autoComplete: 'new-password',
                 spellCheck: false,
@@ -2632,52 +3226,10 @@ void main() {
                 disabled: savingKey || !keyValue,
                 onClick: saveKey,
                 className: 'ofish-btn ofish-btn--primary',
-            }, savingKey ? '保存中…' : '保存')), keyMsg
+            }, savingKey ? '保存中…' : '保存'))), keyMsg
                 ? h('div', {
                     className: 'ofish-inline-msg ' + (keyMsg.ok ? 'is-ok' : 'is-err'),
                 }, keyMsg.text)
-                : null), h(Section, {
-                title: '声音',
-                extra: h('span', { className: 'ofish-tag' }, voiceRef.trim() === '' ? '默认音色' : '自定义参考音频'),
-            }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '默认音色语言（ref_audio_lang）'), h(Segmented, {
-                value: voiceLang,
-                options: [
-                    { value: 'zh', label: '中文 zh' },
-                    { value: 'en', label: 'English en' },
-                ],
-                onChange: (v) => {
-                    setVoiceLang(v);
-                    setVoiceMsg(null);
-                },
-            })), h('div', { className: 'ofish-help' }, '内置音色由 ref_audio_lang 选择；保存后下次开始通话生效。'), h('div', { className: 'ofish-adv' }, h('button', {
-                type: 'button',
-                className: 'ofish-adv-toggle',
-                'aria-expanded': voiceAdvanced,
-                onClick: () => {
-                    setVoiceAdvanced((v) => !v);
-                    setVoiceMsg(null);
-                },
-            }, h('span', { className: 'ofish-adv-chevron', 'aria-hidden': 'true' }, '\u25B8'), h('span', null, '高级 · 私有化部署')), voiceAdvanced
-                ? h('div', { className: 'ofish-adv-panel' }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（音色克隆 · 需私有化部署）'), h('input', {
-                    type: 'text',
-                    spellCheck: false,
-                    className: 'ofish-input',
-                    value: voiceRef,
-                    placeholder: '/path/to/voice.wav（留空 = 默认音色）',
-                    onChange: (e) => {
-                        setVoiceRef(e.target.value);
-                        setVoiceMsg(null);
-                    },
-                })), h('div', { className: 'ofish-help ofish-adv-note' }, '自定义参考音色（音色克隆）需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点（api.modelbest.cn）会忽略该字段，仍使用默认音色。需为 16kHz 单声道 PCM16 WAV；留空 = 只用 ref_audio_lang 的 zh / en 内置音色；保存后下次开始通话生效。'))
-                : null), h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } }, h('button', {
-                type: 'button',
-                disabled: savingVoice,
-                onClick: saveVoice,
-                className: 'ofish-btn ofish-btn--primary',
-            }, savingVoice ? '保存中…' : '保存')), voiceMsg
-                ? h('div', {
-                    className: 'ofish-inline-msg ' + (voiceMsg.ok ? 'is-ok' : 'is-err'),
-                }, voiceMsg.text)
                 : null), h(Section, {
                 title: '系统提示词',
                 extra: h('span', { className: 'ofish-tag' }, (config.defaultSystemPrompt && sysPrompt === config.defaultSystemPrompt) || sysPrompt.trim() === ''
@@ -2722,42 +3274,101 @@ void main() {
                     onClick: openInBrowser,
                     className: 'ofish-btn ofish-btn--primary',
                 }, '在浏览器中打开（启用摄像头）')
-                : null), h('div', { className: 'ofish-footnote' }, iconLock(12), h('span', null, 'API Key 存于 DSH 凭据库，不写入配置文件')));
-            const bottomBar = tab === 'chat'
-                ? h('div', { className: 'ofish-bottom', ref: bottomBarRef }, lastError
-                    ? h('div', { className: 'ofish-error' }, iconAlert(14), h('span', null, String(lastError)), avError
-                        ? h('button', {
-                            type: 'button',
-                            className: 'ofish-lang-btn',
-                            onClick: retryAv,
-                        }, '重试授权')
-                        : null)
-                    : null, h('div', { className: 'ofish-controls' }, h('div', { className: 'ofish-ctrl' }, h('span', { className: 'ofish-ctrl-label' }, iconCamera(13), h('span', null, '摄像头')), h(Switch, { checked: video, onChange: setVideo, label: '摄像头' })), h('div', { className: 'ofish-ctrl', title: '录屏：把桌面共享给 omni（使用浏览器屏幕共享）' }, h('span', { className: 'ofish-ctrl-label' }, iconScreen(13), h('span', null, '屏幕共享')), h(Switch, {
-                    checked: screenOn,
-                    onChange: (on) => {
-                        if (on)
-                            void startScreenShare();
-                        else
-                            stopScreen();
+                : null), h(Section, {
+                title: '声音',
+                extra: h('span', { className: 'ofish-tag' }, voiceRef.trim() === '' ? '默认音色' : '自定义参考音频'),
+            }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '默认音色语言（ref_audio_lang）'), h(Segmented, {
+                value: voiceLang,
+                options: [
+                    { value: 'zh', label: '中文 zh' },
+                    { value: 'en', label: 'English en' },
+                ],
+                onChange: (v) => {
+                    setVoiceLang(v);
+                    setVoiceMsg(null);
+                },
+            })), h('div', { className: 'ofish-help' }, '内置音色由 ref_audio_lang 选择；保存后下次开始通话生效。'), h('div', { className: 'ofish-adv' }, h('button', {
+                type: 'button',
+                className: 'ofish-adv-toggle',
+                'aria-expanded': voiceAdvanced,
+                onClick: () => {
+                    setVoiceAdvanced((v) => !v);
+                    setVoiceMsg(null);
+                },
+            }, h('span', { className: 'ofish-adv-chevron', 'aria-hidden': 'true' }, '\u25B8'), h('span', null, '高级 · 私有化部署')), voiceAdvanced
+                ? h('div', { className: 'ofish-adv-panel' }, h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（音色克隆 · 需私有化部署）'), h('input', {
+                    type: 'text',
+                    spellCheck: false,
+                    className: 'ofish-input',
+                    value: voiceRef,
+                    placeholder: '/path/to/voice.wav（留空 = 默认音色）',
+                    onChange: (e) => {
+                        setVoiceRef(e.target.value);
+                        setVoiceMsg(null);
                     },
-                    label: '屏幕共享',
-                })), h('div', { className: 'ofish-ctrl' }, h('span', { className: 'ofish-ctrl-label' }, '清晰度'), h(Segmented, {
-                    value: quality,
-                    compact: true,
-                    options: [
-                        { value: 'sd', label: '普通' },
-                        { value: 'hd', label: '高清' },
-                    ],
-                    onChange: setQuality,
-                }))), h('button', {
+                })), h('div', { className: 'ofish-help ofish-adv-note' }, '自定义参考音色（音色克隆）需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点（api.modelbest.cn）会忽略该字段，仍使用默认音色。需为 16kHz 单声道 PCM16 WAV；留空 = 只用 ref_audio_lang 的 zh / en 内置音色；保存后下次开始通话生效。'))
+                : null), h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } }, h('button', {
+                type: 'button',
+                disabled: savingVoice,
+                onClick: saveVoice,
+                className: 'ofish-btn ofish-btn--primary',
+            }, savingVoice ? '保存中…' : '保存')), voiceMsg
+                ? h('div', {
+                    className: 'ofish-inline-msg ' + (voiceMsg.ok ? 'is-ok' : 'is-err'),
+                }, voiceMsg.text)
+                : null), h('div', { className: 'ofish-footnote' }, iconLock(12), h('span', null, 'API Key 存于 DSH 凭据库，不写入配置文件')));
+            const messagesCard = messagesOpen
+                ? h('section', { className: 'ofish-float-card', id: 'ofish-card-messages', 'aria-label': '消息详情' }, h('header', { className: 'ofish-float-card-header' }, h('span', { className: 'ofish-float-card-title' }, iconChat(15), h('span', null, '消息详情')), h('button', {
                     type: 'button',
-                    onClick: onMainClick,
-                    disabled: starting,
-                    'aria-busy': starting,
-                    className: 'ofish-cta',
-                }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'))
+                    className: 'ofish-float-card-close',
+                    title: '关闭消息详情',
+                    'aria-label': '关闭消息详情',
+                    onClick: () => setMessagesOpen(false),
+                }, iconClose(14))), h('div', { className: 'ofish-float-card-body' }, messagesPane))
                 : null;
-            // 底部通话栏高度（含错误提示行），摄像头小窗在『对话』tab 中要抬到它上方
+            const settingsCard = settingsOpen
+                ? h('section', { className: 'ofish-float-card', id: 'ofish-card-settings', 'aria-label': '设置' }, h('header', { className: 'ofish-float-card-header' }, h('span', { className: 'ofish-float-card-title' }, iconSettings(15), h('span', null, '设置')), h('button', {
+                    type: 'button',
+                    className: 'ofish-float-card-close',
+                    title: '关闭设置',
+                    'aria-label': '关闭设置',
+                    onClick: () => setSettingsOpen(false),
+                }, iconClose(14))), h('div', { className: 'ofish-float-card-body' }, settingsPane))
+                : null;
+            const cards = !collapsed && (messagesCard || settingsCard)
+                ? h('div', { className: 'ofish-float-cards' }, messagesCard, settingsCard)
+                : null;
+            const bottomBar = h('div', { className: 'ofish-bottom', ref: bottomBarRef }, lastError
+                ? h('div', { className: 'ofish-error' }, iconAlert(14), h('span', null, String(lastError)), avError
+                    ? h('button', {
+                        type: 'button',
+                        className: 'ofish-lang-btn',
+                        onClick: retryAv,
+                    }, '重试授权')
+                    : null)
+                : null, h('div', { className: 'ofish-controls' }, h('button', {
+                type: 'button',
+                className: 'ofish-lang-btn',
+                title: '切换通话语言（当前：' + langLabel + '）',
+                'aria-label': '切换通话语言，当前' + langLabel,
+                onClick: () => setLang((v) => (v === 'zh' ? 'en' : 'zh')),
+            }, iconGlobe(13), h('span', null, langLabel), iconChevron(10)), h('div', { className: 'ofish-ctrl' }, h('span', { className: 'ofish-ctrl-label' }, '清晰度'), h(Segmented, {
+                value: quality,
+                compact: true,
+                options: [
+                    { value: 'sd', label: '普通' },
+                    { value: 'hd', label: '高清' },
+                ],
+                onChange: setQuality,
+            }))), h('button', {
+                type: 'button',
+                onClick: onMainClick,
+                disabled: starting || (!connected && !startReady),
+                'aria-busy': starting,
+                title: !connected && !startReady ? startBlockedReason : connected ? '结束通话' : undefined,
+                className: 'ofish-cta',
+            }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'));
+            // 底部通话栏高度（含错误提示行），摄像头小窗悬浮在它上方
             useEffect(() => {
                 const el = bottomBarRef.current;
                 if (!el) {
@@ -2775,21 +3386,19 @@ void main() {
                     if (ro)
                         ro.disconnect();
                 };
-            }, [tab]);
-            const previewBottom = tab === 'chat' ? (bottomBarH > 0 ? bottomBarH + 12 : 150) : 12;
+            }, [collapsed]);
+            const previewBottom = bottomBarH > 0 ? bottomBarH + 12 : 84;
             return h('div', {
-                className: 'ofish-root',
-                style: {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    flex: 1,
-                    height: '100%',
-                    minHeight: 0,
-                    overflow: 'hidden',
-                },
-            }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar, cameraOn
+                className: 'ofish-floating' + (collapsed ? ' is-collapsed' : '') + (isNarrow ? ' is-narrow' : ''),
+                ref: rootRef,
+                style: { position: 'absolute', inset: 0, pointerEvents: 'none' },
+            }, h('style', null, CSS), h('div', {
+                className: 'ofish-root ofish-window',
+                ref: windowRef,
+                style: position ? { right: position.right + 'px', bottom: position.bottom + 'px' } : undefined,
+            }, h('div', { className: 'ofish-window-shell' }, !collapsed ? topBar : null, chatPane, !collapsed ? bottomBar : null, cameraOn
                 ? h('div', {
-                    className: 'ofish-cam-preview' + (tab === 'chat' ? ' is-raised' : ''),
+                    className: 'ofish-cam-preview',
                     style: { bottom: previewBottom + 'px' },
                 }, h('video', {
                     ref: camPreviewRef,
@@ -2798,46 +3407,22 @@ void main() {
                     muted: true,
                     playsInline: true,
                 }), h('span', { className: 'ofish-cam-label' }, 'PREVIEW'))
-                : null);
-        }
-        function OmniFishTitle() {
-            return h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'omni-fish');
+                : null), cards));
         }
         return {
-            inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+            inject: ['slots', 'locale'],
             apply(ctx) {
                 const t = ctx.locale.bind('omniFish');
                 ctx.effect(() => ctx.locale.register('omniFish', {
-                    zh: {
-                        'tab.title': 'omni-fish',
-                        'guide.title': 'omni-fish',
-                        'guide.description': 'MiniCPM-o 全模态前台 + DeepSeek Harness agent 后台',
-                    },
-                    en: {
-                        'tab.title': 'omni-fish',
-                        'guide.title': 'omni-fish',
-                        'guide.description': 'MiniCPM-o omni foreground with a DeepSeek Harness agent backend',
-                    },
+                    zh: { 'tab.title': 'omni-fish' },
+                    en: { 'tab.title': 'omni-fish' },
                 }), 'omni-fish.locale');
-                ctx.effect(() => ctx.sidebarRightTabs.register({
-                    id: ID,
-                    kind: KIND,
-                    multiple: false,
-                    priority: 'extension',
-                    title: () => t('tab.title'),
-                    guide: [
-                        { id: 'open', order: 10, title: () => t('guide.title'), description: () => t('guide.description') },
-                    ],
-                }), 'omni-fish.tab-type');
-                ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-                    name: 'sidebar.right.pane.tab',
-                    key: ID,
-                    locale: 'omniFish',
-                }, OmniFishBody)), 'omni-fish.body');
-                ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-                    name: 'sidebar.right.pane.tab.title',
-                    key: ID,
-                }, OmniFishTitle)), 'omni-fish.title');
+                ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+                    name: 'shell.overlay',
+                    id: FLOATING_OVERLAY_ID,
+                    order: FLOATING_ORDER,
+                    label: () => t('tab.title'),
+                }, OmniFishFloating)), 'omni-fish.floating');
             },
         };
     },
