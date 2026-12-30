@@ -956,12 +956,11 @@ window.__ModuleLoader__.load({
       };
       const retryAv = () => {
         setAvError(null);
-        if (!status.connected) {
-          setLocalError('请先开始视频通话，再重试麦克风/摄像头授权');
-          return;
-        }
-        void startMic();
+        if (status.connected) void startMic();
         if (video) void startCamera();
+        if (!status.connected && !video) {
+          setLocalError('请先开始视频通话，再重试麦克风授权');
+        }
       };
       const openAudioSocket = async (gen) => {
         if (wsRef.current || wsPendingRef.current) return wsRef.current;
@@ -1001,7 +1000,7 @@ window.__ModuleLoader__.load({
           .catch((err) => { setLocalError(String((err && err.message) || err || '打开浏览器失败')); });
       };
 
-      // 连接后自动开麦克风（+ 摄像头）；断开后全部收掉。
+      // 连接后自动开麦克风；断开后收掉麦克风、播放与音频通道（摄像头由 video 开关单独控制）。
       useEffect(() => {
         if (!status.connected) {
           audioGenRef.current += 1;
@@ -1020,10 +1019,11 @@ window.__ModuleLoader__.load({
         return undefined;
       }, [status.connected]);
 
+      // 摄像头预览只跟开关走：开关打开就启动摄像头（即使尚未开始通话），关闭就停止。
       useEffect(() => {
-        if (status.connected && video) void startCamera();
+        if (video) void startCamera();
         else stopCamera();
-      }, [status.connected, video]);
+      }, [video]);
 
       // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
       useEffect(() => {
