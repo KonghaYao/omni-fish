@@ -4,7 +4,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 
 ## 功能
 
-- 浮窗形态：**圆球**（通话主体，保留原有动效）、摄像头/屏幕共享悬浮控件、**消息详情**独立卡片（任务列表 + 完整 transcript）和**设置**独立卡片。
+- 浮窗形态：**圆球**（通话主体，保留原有动效，随声音音量/频率轻微放大）、摄像头/屏幕共享悬浮控件、**消息详情**独立卡片（任务列表 + 完整 transcript）和**设置**独立卡片；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒后自动消失），向上箭头仅悬停/键盘聚焦时出现。
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
 - 摄像头预览：开启摄像头时，浮窗内显示镜像预览小窗（4:3，PREVIEW），根据底部控件高度调整位置，避免遮挡。
 - 屏幕共享（录屏）：标准 `navigator.mediaDevices.getDisplayMedia()`（仅用户点击时触发）捕获桌面；左下角显示不镜像屏幕预览（`屏幕共享` 标签）；每 1s 用 canvas 截 JPEG 经 WebSocket `{type:'video'}` 发送（优先于摄像头帧）。未连接时开启会自动把 `video` 置为 true（视频/omni 模式会话），不强制开摄像头；已连接的音频模式会提示「屏幕共享需要视频模式」；屏幕优先于摄像头，关闭屏幕共享后若摄像头开关仍开则自动恢复摄像头。用户点浏览器「停止共享」/断开连接/卸载时自动清理流与定时器。
@@ -16,6 +16,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
+- 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。
 - transcript 记录：omni 每次工具调用都会记一条 `tool` 角色消息（如 `delegate_task：<message>`）；同一轮 omni 语音的相邻 `assistant` 分片会在 3 秒窗口内合并为一条，重复分片会被丢弃。
 - 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。
 - 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
@@ -39,6 +40,6 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 ## 限制
 
 - semantic-v5 托管端点实测不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason='unreported'`），且文档称 v5 不上传本机参考音频——自定义音色在托管端不可用，实际音色仍由 `ref_audio_lang` 选 zh / en；`voiceRef` 只在私有化部署（或 v4/其他方言）可能有效，设置页里收在「高级 · 私有化部署」折叠区。
-- 麦克风语音没有本地转写，历史里的 `user` 角色仅记录文本输入。
+- 麦克风语音转写依赖可选的 DSH speechToText；未启用 voice-input bundle 时历史里的 `user` 角色仅记录文本输入，圆球下方会退回显示最新委派任务文本。
 - 历史注入有上限（最近未压缩对话 20 条 / 约 6000 字符）；更旧内容由长期记忆 compact 承载，压缩失败会保留旧记忆。
 - 需要 DSH 0.2.2+；在 0.2.2-rc.5 上验证。

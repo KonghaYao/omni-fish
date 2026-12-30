@@ -8,15 +8,15 @@
 
 ## 组件
 
-| 文件 | 职责 |
-| --- | --- |
-| `src/index.ts` | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS |
-| `src/client.ts` | `shell.overlay` 浮窗：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置独立卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
-| `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`） |
-| `src/lib/dsh-bridge.ts` | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具 |
-| `src/lib/memory.ts` | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本 |
-| `src/lib/transcript.ts` | transcript 合并/去重、工具调用记录与委派消息前缀纯函数 |
-| `src/lib/tools.ts` | 训练版 `delegate_task` 工具定义（zh / en） |
+| 文件                        | 职责                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/index.ts`              | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS                         |
+| `src/client.ts`             | `shell.overlay` 浮窗：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置独立卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
+| `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`）                                         |
+| `src/lib/dsh-bridge.ts`     | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具                           |
+| `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本                                                               |
+| `src/lib/transcript.ts`     | transcript 合并/去重、工具调用记录与委派消息前缀纯函数                                                                               |
+| `src/lib/tools.ts`          | 训练版 `delegate_task` 工具定义（zh / en）                                                                                           |
 
 `src/` 由 `tsc` 构建到 `dist/`；`package.json` 的 `exports`（`.` → `dist/index.js`，`./client` → `dist/client.js`）指向 `dist`，`files` 包含 `dist` 与 `src`。根目录 `index.js` 仅作为已运行宿主缓存旧入口的兼容桥（`export * from './dist/index.js'`）。`.omni-*` 状态固定在包根目录，构建不会清理。
 
@@ -61,7 +61,7 @@
 - 写：`push()` 与任务进度/结束时调用 `scheduleHistoryWrite()`（600ms debounce），写临时文件后 `rename` 原子替换（串行化）。`push()` 会把 3000ms 内的相邻 `assistant` 文本分片拼接为一条，并按 1500ms 窗口丢弃重复分片（`agent` / `task` / `assistant` / `tool`）；`user` 消息不做重复拦截。
 - 读：插件 `apply()` 时同步加载，裁剪到 400 条 transcript / 30 条 tasks；`taskSeq`、`mainTaskId` 恢复；加载时仍为 `running` 的任务标记为 `error`（「已中断（插件重载或 DSH 重启）」），`pending` 归零、不保留 activation/controller 引用。加载时同样合并相邻 `assistant` 分片（3000ms）并对上述角色做 1000ms 重复清理。
 - 注入：`transcriptForInit()` 取最近 20 条有效记录（总长 ≤ 6000 字符），role 映射为可读标签（`user=用户`、`assistant=omni`、`task=用户需求/委派任务`、`agent=后台结果`、`error=错误`；`tool` 没有中文标签，按原 role 名输出），追加为 `session.init.system.segments` 的第二个 text 段。
-- 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、omni 工具调用（tool，`toolCallTranscriptText` 格式化为 `delegate_task：<message>` 之类的单行摘要）、错误（error）、文本输入（user）；麦克风语音本身不做本地转写。
+- 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、omni 工具调用（tool，`toolCallTranscriptText` 格式化为 `delegate_task：<message>` 之类的单行摘要）、错误（error）、文本输入（user）；启用 DSH `speechToText` 后，麦克风语音按句转写为 `user`（可选的 `src/lib/user-speech.ts`，没有 provider 时静默跳过、不缓存音频）。
 
 ## 声音设置
 
@@ -72,8 +72,8 @@
 
 ## 浮窗与卡片
 
-- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；默认收起为右下角 76px 圆球，点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
-- **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；点击圆球直接开始/结束通话（收起态也是这样），点击右上角的向上箭头才展开浮窗；圆球可拖动。最小化不停止通话/音频。
+- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；默认收起为右下角 76px 圆球，悬停后点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。浮窗用 root `ResizeObserver` 实测 overlay frame，尺寸、卡片和夹紧均以 frame 为基准（不用 `100vw/100vh`），避免被上下左右裁剪；最新 `user` / `task` 文本作为浮窗外的一行字幕短暂出现（4 秒后自动消失），不参与浮窗尺寸。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
+- **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；点击圆球直接开始/结束通话（收起态也是这样），向上箭头仅悬停或键盘聚焦时出现，才展开浮窗；圆球可拖动。最小化不停止通话/音频。麦克风与 omni 播放链路各挂一个 `AnalyserNode`，约 33fps 读取 RMS、频谱质心与高频能量，平滑后以 `--ofish-audio-scale` 驱动 orb 轻微放大（不触发 React 重渲染）。
 - **消息详情 / 设置**：两个独立卡片，默认关闭；从主浮窗顶部按钮打开，各有标题与关闭按钮；窄屏一次只显示一张，宽屏可并排；卡片不独立持有媒体/轮询引擎。
 - **摄像头与屏幕共享**：从底部栏移到圆球旁的悬浮圆形控件；默认关闭。未连接时开启摄像头进入视频模式（可先预览）；开启屏幕共享会弹浏览器选择器并进入视频模式。通话中纯语音模式禁止切视频，视频模式可切换；屏幕帧优先于摄像头，结束通话会停止屏幕共享。
 - **设置顺序**：服务连接（合并 API Key） → 系统提示词 → 麦克风与摄像头权限 → 声音。强调色统一为蓝色（`--ofish-accent: #2563eb`），不改 DSH 全局主题与 orb WebGL 颜色。
@@ -89,6 +89,6 @@
 ## 已知限制
 
 - semantic-v5 托管端点实测 `session.created` 不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason = unreported`），且文档称 v5 不上传本机参考音频；托管端很可能不支持自定义音色，默认/实际音色靠 `ref_audio_lang` 选 zh / en。`ttsPromptShape: 'raw'` 可切回旧形状排查；v4/自建部署可能才支持参考音频。
-- 语音输入不落 user 文本；历史注入有 20 条 / 6000 字符上限。
+- 启用 DSH `speechToText` 时，用户语音才以 user 文本进入历史；需先安装/启用 voice-input bundle 并准备 provider（本地 SenseVoice 首次使用可能需要下载模型）。历史注入有 20 条 / 6000 字符上限。
 - 刷新/重启后不会恢复旧 WebSocket 连接，需重新开始通话；上下文靠注入恢复。
 - 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。

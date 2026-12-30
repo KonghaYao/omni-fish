@@ -16,7 +16,8 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
-- **清晰的界面**：右下角 omni-fish 浮窗。圆球保持原有 WebGL 动效并成为紧凑主体；摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
+- **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。
+- **清晰的界面**：右下角 omni-fish 浮窗。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒后自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现。摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
 - **无原生依赖**：源码是 TypeScript，构建产物是纯 JS；运行时只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
@@ -73,7 +74,7 @@ flowchart LR
    dsh plugin --profile <your-profile> add /path/to/omni-fish
    ```
 2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
-3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 小圆球（默认收起）；点击圆球直接开始/结束通话，点击圆球右上角的向上箭头展开浮窗；小球可拖动。
+3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 小圆球（默认收起）；点击圆球直接开始/结束通话，悬停圆球后点击右上角的向上箭头展开浮窗；小球可拖动。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
 
@@ -106,10 +107,10 @@ pnpm check            # format:check + lint + typecheck + test + build
       name: '@konghaoyao/omni-fish'
       config:
         endpoint: 'wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5'
-        refAudioLang: 'zh'          # 'zh' | 'en'，内置参考音色（URL query ref_audio_lang）
-        apiKeyRef: 'MINICPM_O_API_KEY'  # DSH 凭据名（不是明文 key）
-        video: false                # 摄像头默认关闭（可在通话栏打开）
-        voiceRef: ''                # 可选：参考音频 WAV 路径（16kHz 单声道 PCM16）
+        refAudioLang: 'zh' # 'zh' | 'en'，内置参考音色（URL query ref_audio_lang）
+        apiKeyRef: 'MINICPM_O_API_KEY' # DSH 凭据名（不是明文 key）
+        video: false # 摄像头默认关闭（可在通话栏打开）
+        voiceRef: '' # 可选：参考音频 WAV 路径（16kHz 单声道 PCM16）
 ```
 
 可选字段（Host 读取）：`systemPrompt`（默认系统提示词）、`quality`（`'sd'` | `'hd'`，摄像头帧质量）、`tools`（默认 `true`）、`decodingPolicy`（默认 `raise_protocol_error`）、`maxSpokenTokens`（`session.init.max_spoken_tokens`，默认 `256`）、`ttsPromptShape`（`'audioRef'` 默认 / `'raw'`：`tts_prompt_audio` 的线上形状）、`init`（对象：整段覆盖 `session.init` payload）。
@@ -136,7 +137,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
-5. 浮窗主视图显示圆球与 omni 最新一条回复；完整 transcript 与**任务列表**在「**消息详情**」卡片中。
+5. 浮窗主视图显示圆球与 omni 最新一条回复；最新用户/委派文本会作为浮窗外的一行字幕短暂出现（4 秒自动消失）；完整 transcript 与**任务列表**在「**消息详情**」卡片中。
 6. 任务入口按训练版 `delegate_task` 使用：直接提出需求即可，追加/换题时把完整要求写进 `message`；主 agent 完成后会调用 `omni_reply` 工具，把结果通过这次 `delegate_task` 的 tool_result 返回给 omni 转述（末尾带 `[task_id]`）。
    - 兼容路径：旧版「…，独立执行」与 `task_id` 追加仍可用，但不在训练版工具定义中。
 7. 刷新/重载/重启后：历史仍在；再次开始通话时，新会话会带上此前对话历史，上下文连贯。
@@ -174,7 +175,7 @@ omni-fish/
 ## 已知限制
 
 - **semantic-v5 的换声音**：托管端点 `api.modelbest.cn` 按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；自定义参考音频 `voiceRef` 已按协议的 `audioRef` 形状发送，但实测该托管端点的 `session.created` **不回报 `resume.tts_prompt_audio_sha256`**（`/status.voiceCheck.reason = 'unreported'`），且 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频；目前看托管端**不支持**自定义音色，`voiceRef` 只对私有化部署（或 v4/其他方言）可能有效，因此设置页把它收在「高级 · 私有化部署」折叠区默认隐藏。保持 `voiceRef` 为空即回到默认音色。
-- **语音输入没有本地转写**：只有通过文本输入的内容会以 `role: user` 写入历史；麦克风语音本身不落文字（历史里的内容来自 omni 的发言转写、任务文本与 agent 结果）。
+- **用户语音转写依赖可选的 DSH 语音输入服务**：只有启用 voice-input bundle 并准备好 provider 后，麦克风语音才会按句转写并以 `role: user` 写入历史；否则只有文本输入、omni 发言转写、任务文本与 agent 结果。本地 SenseVoice 首次使用可能需要下载模型。
 - **历史注入上限**：最近未压缩对话仍最多 20 条 / 6000 字符；更旧的对话靠长期记忆 compact 保留（可检索度取决于压缩质量，不保证逐字细节）。
 - **长期记忆压缩**：只由 subagent 改写（需要主 agent 与 subagent 服务在线）；压缩失败/超时会保留旧 compact；`systemPrompt` 与 compact 不会互相覆盖。
 - **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。

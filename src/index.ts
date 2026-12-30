@@ -26,6 +26,7 @@ import {
   dedupeAmendments,
 } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
+import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import {
   MEMORY_INJECT_MAX_CHARS,
   MEMORY_INJECT_MAX_ITEMS,
@@ -652,6 +653,42 @@ export function apply(ctx: any, config: any = {}) {
       state.transcript.splice(0, state.transcript.length - HISTORY_TRANSCRIPT_LIMIT);
     scheduleHistoryWrite();
   };
+
+  /**
+   * 可选的 DSH speechToText 服务：只有当前 profile 启用了 experimental voice-input bundle
+   * （或其等价项）才会存在。这里始终走 ctx.get 惰性查找，不写进 inject，避免缺服务时插件起不来。
+   */
+  const getSpeechToText = () => {
+    try {
+      if (typeof ctx.get !== 'function') return undefined;
+      const service = ctx.get('speechToText');
+      if (
+        service !== undefined &&
+        service !== null &&
+        typeof service.resolve === 'function' &&
+        typeof service.transcribe === 'function'
+      ) {
+        return service;
+      }
+    } catch {
+      /* 忽略：可选服务缺失 */
+    }
+    return undefined;
+  };
+
+  /**
+   * 用户口述转写：复用浏览器已上行到音频 WebSocket 的同一份 PCM16，切成句子后交给
+   * DSH speechToText，再以 `user` 角色写入现有 transcript（会随 /status 到前端，也会进入历史
+   * 与记忆注入）。没有提供方时整个链路自动退化为空操作，不改动 input.append / 通话流程。
+   */
+  const userSpeech = createUserSpeechTranscriber({
+    getService: getSpeechToText,
+    onText: (text) => push({ role: 'user', text, ts: Date.now() }),
+    warn: (message, error) => {
+      if (error === undefined) console.warn('[omni-fish] ' + message);
+      else console.warn('[omni-fish] ' + message, error);
+    },
+  });
 
   const getSubagents = () => {
     try {
@@ -1410,6 +1447,8 @@ export function apply(ctx: any, config: any = {}) {
         s.forceListen = false;
       }
     }
+    // 新通话不继承上一通里尚未收尾的语音切片
+    userSpeech.reset();
     client = new MiniCpmClient({
       url,
       headers: { Authorization: `Bearer ${key}` },
@@ -1429,6 +1468,7 @@ export function apply(ctx: any, config: any = {}) {
     activeVideo = false;
     currentVideoFrame = null;
     activeSessionId = '';
+    userSpeech.reset();
   };
 
   const mergePrefs = (body) => {
@@ -1472,6 +1512,8 @@ export function apply(ctx: any, config: any = {}) {
     const stateOfSocket = audioStateOf(ws);
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     if (isBinary) {
+      // 可选用户口述转写：旁路消费同一份 PCM16，不阻塞 / 不改动下行 input.append 流程。
+      userSpeech.push(stateOfSocket, buf);
       // 麦克风 PCM16 16k → 攒满 1s unit 再发 input.append
       stateOfSocket.buf = Buffer.concat([stateOfSocket.buf, buf]);
       while (stateOfSocket.buf.length >= INPUT_UNIT_BYTES) {
@@ -1529,6 +1571,12 @@ export function apply(ctx: any, config: any = {}) {
     }
   };
 
+  const closeAudioClient = (ws) => {
+    const speechState = audioStates.get(ws);
+    if (speechState !== undefined) userSpeech.drop(speechState);
+    audioClients.delete(ws);
+  };
+
   registerUpgrade({
     path: '/api/omni-fish/v4/audio',
     handler: (req, socket, head) => {
@@ -1543,8 +1591,8 @@ export function apply(ctx: any, config: any = {}) {
             audioClients.add(ws);
             audioStateOf(ws);
             ws.on('message', (data, isBinary) => onAudioMessage(ws, data, isBinary));
-            ws.on('close', () => audioClients.delete(ws));
-            ws.on('error', () => audioClients.delete(ws));
+            ws.on('close', () => closeAudioClient(ws));
+            ws.on('error', () => closeAudioClient(ws));
           });
         })
         .catch((error) => {
@@ -1905,6 +1953,7 @@ export function apply(ctx: any, config: any = {}) {
       }
     }
     disposers.length = 0;
+    userSpeech.dispose();
     for (const ws of audioClients) {
       try {
         ws.close();

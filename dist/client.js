@@ -21,6 +21,11 @@ window.__ModuleLoader__.load({
         const FLOATING_ORDER = 100;
         const FLOAT_PREFS_KEY = 'ofish.floating.v2';
         const FLOAT_NARROW_QUERY = '(max-width: 1180px)';
+        // overlay frame（而非整个视口）窄于该宽度时也把卡片收进窗口流，避免卡片被 frame 左缘裁掉。
+        const FLOAT_NARROW_WIDTH = 1180;
+        const FLOAT_EDGE_MARGIN = 8;
+        const FLOAT_CARD_GAP = 14;
+        const USER_LINE_MS = 4000;
         const IS_DESKTOP = typeof window !== 'undefined' && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
         // ---- 主题 token（带 fallback） ----
         const C = {
@@ -188,10 +193,12 @@ window.__ModuleLoader__.load({
 .ofish-orb-area {
   display: flex; flex-direction: column; align-items: center; gap: 12px;
   padding: clamp(16px, 4vh, 34px) 16px 10px; flex-shrink: 0;
+  overflow: visible;
 }
 .ofish-orb-wrap {
   position: relative;
   width: clamp(136px, 38%, 188px);
+  overflow: visible;
   aspect-ratio: 1 / 1; flex-shrink: 0;
   transition: filter .5s ease;
 }
@@ -205,6 +212,7 @@ window.__ModuleLoader__.load({
   clip-path: circle(50% at 50% 50%);
   isolation: isolate;
   transform-origin: center;
+  transform: scale(var(--ofish-audio-scale, 1)) scale(var(--ofish-state-scale, 1));
   will-change: transform;
   filter: grayscale(0) brightness(1);
   transition: filter .45s ease;
@@ -714,21 +722,27 @@ window.__ModuleLoader__.load({
 
 /* ---------- 应用内浮动窗口（shell.overlay） ---------- */
 .ofish-floating {
+  /* 测量 overlay frame 后由 JS 写入 --ofish-frame-w/h；首帧回退到视口。
+     contain 只限制布局/样式，不做 paint containment，避免裁剪浮窗与卡片。 */
+  --ofish-frame-w: 100vw;
+  --ofish-frame-h: 100vh;
   position: absolute; inset: 0;
   pointer-events: none;
   background: none;
+  overflow: visible;
+  contain: layout style;
 }
 .ofish-floating .ofish-window {
   position: absolute; right: 18px; bottom: 18px;
   display: flex; flex-direction: column;
-  width: 372px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px);
+  width: 372px; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
   pointer-events: auto;
   background: none;
   overflow: visible;
 }
 .ofish-window-shell {
   position: relative; display: flex; flex-direction: column;
-  width: 100%; max-height: calc(100vh - 24px); min-height: 0;
+  width: 100%; max-height: calc(var(--ofish-frame-h, 100vh) - 24px); min-height: 0;
   overflow: hidden;
   border-radius: 20px;
   border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
@@ -762,6 +776,7 @@ window.__ModuleLoader__.load({
 .ofish-orb-hero {
   position: relative;
   display: flex; flex-direction: column; align-items: center; gap: 10px;
+  overflow: visible;
 }
 .ofish-orb-controls { display: flex; align-items: flex-start; justify-content: center; gap: 14px; }
 .ofish-orb-control-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -807,7 +822,46 @@ window.__ModuleLoader__.load({
   transform: rotate(180deg);
 }
 .ofish-launcher-badge:hover { color: var(--ofish-accent,#2563eb); border-color: rgba(37,99,235,.24); }
+/* 展开箭头仅在鼠标悬停 orb / 键盘聚焦到 orb 区域时出现；收起态默认不干扰视觉。 */
+.ofish-orb-wrap.is-launcher .ofish-launcher-badge {
+  opacity: 0;
+  pointer-events: none;
+  transform: rotate(180deg) scale(.82);
+  transition: opacity .16s ease, transform .16s ease;
+}
+.ofish-orb-wrap.is-launcher:hover .ofish-launcher-badge,
+.ofish-orb-wrap.is-launcher:focus-visible .ofish-launcher-badge,
+.ofish-orb-wrap.is-launcher .ofish-launcher-badge:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: rotate(180deg) scale(1);
+}
 .ofish-orb-wrap.is-launcher { touch-action: none; user-select: none; }
+
+/* 用户/委派文本：作为浮窗外的一行短暂字幕，不参与浮窗尺寸，不抢占 orb 的点击与拖动。 */
+.ofish-user-line {
+  position: absolute; z-index: 6;
+  display: flex; align-items: center; gap: 6px;
+  max-width: min(320px, calc(var(--ofish-frame-w, 100vw) - 160px));
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(37,99,235,.14);
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  box-shadow: 0 2px 10px rgba(15,23,42,.07);
+  pointer-events: none;
+  font-size: 12px; line-height: 1.4;
+  white-space: nowrap; overflow: hidden;
+}
+.ofish-user-line-label {
+  flex: none;
+  font-size: 10px; font-weight: 650; letter-spacing: .2px;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-user-line-text {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary,#1f2329);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .ofish-session-warning {
   display: flex; align-items: flex-start; gap: 6px;
   max-width: 100%; padding: 5px 8px; border-radius: 9px;
@@ -818,7 +872,7 @@ window.__ModuleLoader__.load({
 }
 
 /* 对话区：去掉原全高居中的大留白，orb + 最新回复紧凑排列 */
-.ofish-float-chat { flex: 0 0 auto; min-height: 0; overflow: hidden; }
+.ofish-float-chat { flex: 0 0 auto; min-height: 0; overflow: visible; }
 .ofish-float-chat .ofish-chat-group { margin: 0; width: 100%; gap: 0; }
 .ofish-float-chat .ofish-orb-area { padding: 14px 16px 10px; gap: 8px; }
 .ofish-float-chat .ofish-orb-wrap { width: 148px; }
@@ -839,7 +893,8 @@ window.__ModuleLoader__.load({
 }
 .ofish-float-card {
   display: flex; flex-direction: column;
-  width: 360px; max-width: min(360px, calc(100vw - 32px)); max-height: min(72vh, 640px); min-height: 0;
+  width: 360px; max-width: min(360px, calc(var(--ofish-frame-w, 100vw) - 32px));
+  max-height: min(72vh, 640px, calc(var(--ofish-frame-h, 100vh) - 24px)); min-height: 0;
   border-radius: 18px;
   border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
   background: radial-gradient(120% 60% at 50% 0%, rgba(37,99,235,.08) 0%, rgba(37,99,235,0) 70%), var(--dsw-alias-bg-base,#fff);
@@ -878,20 +933,33 @@ window.__ModuleLoader__.load({
   padding: 8px 10px 10px;
   pointer-events: auto;
 }
-.ofish-floating.is-narrow .ofish-float-card { width: 100%; max-width: none; max-height: 48vh; }
+.ofish-floating.is-narrow .ofish-float-card {
+  width: 100%; max-width: none;
+  max-height: min(48vh, calc(var(--ofish-frame-h, 100vh) - 24px));
+}
 
 /* 折叠：窗口缩成 orb launcher；保留 orb DOM 与通话/媒体状态 */
 .ofish-floating.is-collapsed .ofish-window {
-  width: auto; max-width: none; max-height: none; overflow: visible;
+  width: auto;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: visible;
 }
 .ofish-floating.is-collapsed .ofish-window-shell {
   width: auto; max-height: none; overflow: visible;
   border-color: transparent; border-radius: 0;
   background: transparent; box-shadow: none;
 }
-.ofish-floating.is-collapsed .ofish-orb-area { padding: 0; gap: 0; }
-.ofish-floating.is-collapsed .ofish-orb-hero { gap: 0; }
+.ofish-floating.is-collapsed .ofish-orb-area { padding: 0; gap: 0; overflow: visible; }
+.ofish-floating.is-collapsed .ofish-orb-hero { gap: 6px; align-items: flex-end; overflow: visible; }
 .ofish-floating.is-collapsed .ofish-orb-wrap { width: 76px; }
+.ofish-floating.is-collapsed .ofish-float-chat { overflow: visible; }
+/* 收起态的用户文本收窄并限制 2 行，避免在小浮层里向上溢出。 */
+.ofish-floating.is-collapsed .ofish-orb-user {
+  max-width: min(208px, calc(var(--ofish-frame-w, 100vw) - 32px));
+  align-items: flex-end; text-align: right;
+}
+.ofish-floating.is-collapsed .ofish-orb-user-text { -webkit-line-clamp: 2; }
 .ofish-floating.is-collapsed .ofish-cam-preview { display: none; }
 `;
         // ---- 内联 SVG 图标 ----
@@ -1632,7 +1700,8 @@ void main() {
                 if (Math.abs(value - appliedScale) < 0.0005)
                     return;
                 appliedScale = value;
-                orbEl.style.transform = 'scale(' + value.toFixed(4) + ')';
+                // 状态缩放写入 CSS 变量，与音频响应缩放（--ofish-audio-scale）在 .ofish-orb 上叠加。
+                orbEl.style.setProperty('--ofish-state-scale', value.toFixed(4));
             };
             const draw = (timeSec, intensity, hueDeg, length, scale) => {
                 if (disposed || lost || !program || gl.isContextLost())
@@ -1960,6 +2029,9 @@ void main() {
             const [isNarrow, setIsNarrow] = useState(typeof window !== 'undefined' && typeof window.matchMedia === 'function'
                 ? window.matchMedia(FLOAT_NARROW_QUERY).matches
                 : false);
+            // overlay frame 的真实尺寸（以 root 的实测 rect 为准，而不是 100vw/100vh）。
+            const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
+            const narrowLayout = isNarrow || (frameSize.width > 0 && frameSize.width < FLOAT_NARROW_WIDTH);
             const [config, setConfig] = useState({
                 endpoint: '',
                 refAudioLang: 'zh',
@@ -2022,6 +2094,12 @@ void main() {
             const msgListRef = useRef(null);
             const rootRef = useRef(null);
             const windowRef = useRef(null);
+            const cardsRef = useRef(null);
+            const orbRef = useRef(null);
+            const [userLine, setUserLine] = useState(null);
+            const userLineShownRef = useRef('');
+            // 实时音频电平（不触发 React 重渲染）：mic / play 各自的 AnalyserNode，level 为平滑后的 0..1。
+            const audioMeterRef = useRef({ mic: null, play: null, level: 0 });
             const dragRef = useRef(null);
             const orbDragRef = useRef(null);
             const lastOrbDragEndRef = useRef(0);
@@ -2174,12 +2252,39 @@ void main() {
                 }
                 return undefined;
             }, []);
-            // 窄屏只保留一张卡片，避免消息详情与设置互相遮挡。
+            // 实测 overlay frame（root）尺寸：frame 不等于视口，CSS 中的 100vw/100vh 会把窗口撑出 frame。
             useEffect(() => {
-                if (isNarrow && messagesOpen && settingsOpen)
+                const root = rootRef.current;
+                if (!root)
+                    return undefined;
+                const measure = () => {
+                    const rect = root.getBoundingClientRect();
+                    const width = Math.round(rect.width);
+                    const height = Math.round(rect.height);
+                    if (width <= 0 || height <= 0)
+                        return;
+                    setFrameSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+                };
+                measure();
+                let ro = null;
+                if (typeof ResizeObserver !== 'undefined') {
+                    ro = new ResizeObserver(measure);
+                    ro.observe(root);
+                }
+                window.addEventListener('resize', measure);
+                return () => {
+                    if (ro)
+                        ro.disconnect();
+                    window.removeEventListener('resize', measure);
+                };
+            }, []);
+            // 窄屏（视口或 overlay frame）只保留一张卡片，避免消息详情与设置互相遮挡。
+            useEffect(() => {
+                if (narrowLayout && messagesOpen && settingsOpen)
                     setSettingsOpen(false);
-            }, [isNarrow, messagesOpen, settingsOpen]);
+            }, [narrowLayout, messagesOpen, settingsOpen]);
             // 浮窗只允许落在 overlay frame 内，避免拖动/缩放后跑出可见区域。
+            // 宽屏卡片在窗口左侧时，还要为卡片预留宽度，否则窗口被拖到左边会把卡片裁掉。
             useEffect(() => {
                 const clamp = () => {
                     setPosition((p) => {
@@ -2191,9 +2296,22 @@ void main() {
                             return p;
                         const rootRect = root.getBoundingClientRect();
                         const winRect = win.getBoundingClientRect();
-                        const margin = 8;
-                        const maxRight = Math.max(margin, rootRect.width - winRect.width - margin);
-                        const maxBottom = Math.max(margin, rootRect.height - winRect.height - margin);
+                        const margin = FLOAT_EDGE_MARGIN;
+                        const floatingCards = !collapsed && !narrowLayout && (messagesOpen || settingsOpen);
+                        let cardReserve = 0;
+                        let cardHeightReserve = 0;
+                        if (floatingCards) {
+                            const cards = cardsRef.current;
+                            const cardRect = cards ? cards.getBoundingClientRect() : null;
+                            const measured = cardRect ? cardRect.width : 0;
+                            const fallback = (messagesOpen ? 360 : 0) +
+                                (settingsOpen ? 360 : 0) +
+                                (messagesOpen && settingsOpen ? FLOAT_CARD_GAP : 0);
+                            cardReserve = (measured > 0 ? measured : fallback) + FLOAT_CARD_GAP;
+                            cardHeightReserve = cardRect ? cardRect.height : 0;
+                        }
+                        const maxRight = Math.max(margin, rootRect.width - winRect.width - cardReserve - margin);
+                        const maxBottom = Math.max(margin, Math.min(rootRect.height - winRect.height - margin, rootRect.height - cardHeightReserve - margin));
                         const right = Math.min(Math.max(margin, p.right), maxRight);
                         const bottom = Math.min(Math.max(margin, p.bottom), maxBottom);
                         return right === p.right && bottom === p.bottom ? p : { right, bottom };
@@ -2201,8 +2319,22 @@ void main() {
                 };
                 clamp();
                 window.addEventListener('resize', clamp);
-                return () => window.removeEventListener('resize', clamp);
-            }, [collapsed, messagesOpen, settingsOpen, isNarrow]);
+                let ro = null;
+                if (typeof ResizeObserver !== 'undefined') {
+                    ro = new ResizeObserver(clamp);
+                    const win = windowRef.current;
+                    if (win)
+                        ro.observe(win);
+                    const cards = cardsRef.current;
+                    if (cards)
+                        ro.observe(cards);
+                }
+                return () => {
+                    if (ro)
+                        ro.disconnect();
+                    window.removeEventListener('resize', clamp);
+                };
+            }, [collapsed, messagesOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
             const runAction = (path, body = undefined) => {
                 if (starting)
                     return;
@@ -2272,10 +2404,24 @@ void main() {
                 if (!AC)
                     return;
                 if (!playRef.current)
-                    playRef.current = { ctx: new AC(), nextTime: 0 };
+                    playRef.current = { ctx: new AC(), nextTime: 0, analyser: null };
                 const p = playRef.current;
                 if (p.ctx.state === 'suspended')
                     p.ctx.resume().catch(() => { });
+                // 播放链路中插入 AnalyserNode（零延迟直通），只用于 orb 音频可视化，不改变播放时序。
+                if (!p.analyser) {
+                    try {
+                        const analyser = p.ctx.createAnalyser();
+                        analyser.fftSize = 512;
+                        analyser.smoothingTimeConstant = 0.6;
+                        analyser.connect(p.ctx.destination);
+                        p.analyser = analyser;
+                        audioMeterRef.current.play = analyser;
+                    }
+                    catch {
+                        p.analyser = null;
+                    }
+                }
                 const n = Math.floor(bytes.byteLength / 2);
                 if (n <= 0)
                     return;
@@ -2286,7 +2432,10 @@ void main() {
                     ch[i] = dv.getInt16(i * 2, true) / 32768;
                 const src = p.ctx.createBufferSource();
                 src.buffer = buffer;
-                src.connect(p.ctx.destination);
+                if (p.analyser)
+                    src.connect(p.analyser);
+                else
+                    src.connect(p.ctx.destination);
                 const now = p.ctx.currentTime;
                 if (p.nextTime < now)
                     p.nextTime = now;
@@ -2314,6 +2463,8 @@ void main() {
                 if (!p)
                     return;
                 playRef.current = null;
+                if (p.analyser)
+                    audioMeterRef.current.play = null;
                 try {
                     p.ctx.close();
                 }
@@ -2326,6 +2477,8 @@ void main() {
                 if (!m)
                     return;
                 micRef.current = null;
+                if (m.analyser)
+                    audioMeterRef.current.mic = null;
                 try {
                     m.proc.onaudioprocess = null;
                 }
@@ -2340,6 +2493,13 @@ void main() {
                 }
                 try {
                     m.source.disconnect();
+                }
+                catch {
+                    /* 忽略 */
+                }
+                try {
+                    if (m.analyser)
+                        m.analyser.disconnect();
                 }
                 catch {
                     /* 忽略 */
@@ -2620,6 +2780,10 @@ void main() {
                         }
                     }
                     const source = ctx.createMediaStreamSource(stream);
+                    // 麦克风分析节点串在采集链路中（Analyser 直通），不改变送往 WS 的 PCM 数据与 AEC/NS 设置。
+                    const analyser = ctx.createAnalyser();
+                    analyser.fftSize = 512;
+                    analyser.smoothingTimeConstant = 0.6;
                     const proc = ctx.createScriptProcessor(4096, 1, 1);
                     const mute = ctx.createGain();
                     mute.gain.value = 0;
@@ -2662,10 +2826,12 @@ void main() {
                             }
                         }
                     };
-                    source.connect(proc);
+                    source.connect(analyser);
+                    analyser.connect(proc);
                     proc.connect(mute);
                     mute.connect(ctx.destination);
-                    micRef.current = { ctx, source, proc, mute, stream };
+                    micRef.current = { ctx, source, proc, mute, stream, analyser };
+                    audioMeterRef.current.mic = analyser;
                 }
                 catch (error) {
                     setAvError(describeAvError('mic', error));
@@ -2761,6 +2927,91 @@ void main() {
                 void startMic();
                 return undefined;
             }, [status.connected]);
+            // orb 音频响应：读取麦克风/播放的实时音量与频谱，直接写 CSS 变量驱动轻微缩放。
+            // 全程不 setState，避免每帧触发 React 重渲染；无音频时平滑回落到 scale(1)。
+            useEffect(() => {
+                if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function')
+                    return undefined;
+                let raf = 0;
+                let last = 0;
+                let timeData = new Float32Array(512);
+                let byteTimeData = new Uint8Array(512);
+                let freqData = new Uint8Array(256);
+                const measureTarget = (analyser) => {
+                    const sampleCount = analyser.fftSize;
+                    const binCount = analyser.frequencyBinCount;
+                    if (timeData.length !== sampleCount)
+                        timeData = new Float32Array(sampleCount);
+                    if (byteTimeData.length !== sampleCount)
+                        byteTimeData = new Uint8Array(sampleCount);
+                    if (freqData.length !== binCount)
+                        freqData = new Uint8Array(binCount);
+                    let sum = 0;
+                    if (typeof analyser.getFloatTimeDomainData === 'function') {
+                        analyser.getFloatTimeDomainData(timeData);
+                        for (let i = 0; i < sampleCount; i++) {
+                            const v = timeData[i];
+                            sum += v * v;
+                        }
+                    }
+                    else {
+                        analyser.getByteTimeDomainData(byteTimeData);
+                        for (let i = 0; i < sampleCount; i++) {
+                            const v = (byteTimeData[i] - 128) / 128;
+                            sum += v * v;
+                        }
+                    }
+                    const rms = Math.sqrt(sum / Math.max(1, sampleCount));
+                    analyser.getByteFrequencyData(freqData);
+                    let total = 0;
+                    let weighted = 0;
+                    let high = 0;
+                    const half = Math.floor(binCount * 0.5);
+                    for (let i = 0; i < binCount; i++) {
+                        const v = freqData[i];
+                        total += v;
+                        weighted += v * i;
+                        if (i >= half)
+                            high += v;
+                    }
+                    const centroid = total > 1 ? weighted / total / Math.max(1, binCount - 1) : 0;
+                    const highRatio = total > 1 ? high / total : 0;
+                    // 音量（RMS，带噪声门）与频谱亮度共同决定目标值；频率成分 = 质心 + 高频占比。
+                    const volume = Math.min(1, Math.max(0, (rms - 0.004) * 6));
+                    const tone = Math.min(1, centroid * 0.5 + highRatio * 0.5);
+                    return Math.min(1, volume * (0.65 + 0.35 * tone));
+                };
+                const tick = (ts) => {
+                    raf = window.requestAnimationFrame(tick);
+                    if (last !== 0 && ts - last < 30)
+                        return;
+                    const dt = last === 0 ? 0.03 : Math.min(0.12, Math.max(0.001, (ts - last) / 1000));
+                    last = ts;
+                    const meters = audioMeterRef.current;
+                    // 同时读取麦克风与助手播放，取更响的一路；播放器空闲时仍能响应麦克风。
+                    let target = 0;
+                    if (meters.play)
+                        target = measureTarget(meters.play);
+                    if (meters.mic)
+                        target = Math.max(target, measureTarget(meters.mic));
+                    const smoothing = target > meters.level ? 12 : 4.5;
+                    meters.level += (target - meters.level) * (1 - Math.exp(-smoothing * dt));
+                    if (meters.level < 0.001)
+                        meters.level = 0;
+                    const orb = orbRef.current;
+                    if (orb) {
+                        const scale = 1 + meters.level * 0.06;
+                        orb.style.setProperty('--ofish-audio-scale', scale.toFixed(3));
+                    }
+                };
+                raf = window.requestAnimationFrame(tick);
+                return () => {
+                    window.cancelAnimationFrame(raf);
+                    const orb = orbRef.current;
+                    if (orb)
+                        orb.style.removeProperty('--ofish-audio-scale');
+                };
+            }, []);
             // 摄像头预览只跟开关走：开关打开就启动摄像头（即使尚未开始通话），关闭就停止。
             // 屏幕共享不占用/替换摄像头预览：摄像头开则照常显示摄像头，屏幕帧只是优先于摄像头帧发送。
             useEffect(() => {
@@ -2967,6 +3218,44 @@ void main() {
                 }
                 return null;
             })();
+            // 用户侧文本：优先最近一条 role=user，没有则回退最近一条 role=task（omni 委派任务）。
+            // 目前宿主尚未提供原始 ASR，这里只展示已进入 transcript 的文本，不编造语音识别结果。
+            const latestUserUtterance = (() => {
+                let fallbackTask = null;
+                for (let i = transcript.length - 1; i >= 0; i--) {
+                    const m = transcript[i];
+                    if (!m || typeof m.text !== 'string')
+                        continue;
+                    const text = m.text.trim();
+                    if (text === '')
+                        continue;
+                    if (m.role === 'user')
+                        return m;
+                    if (m.role === 'task' && fallbackTask === null)
+                        fallbackTask = m;
+                }
+                return fallbackTask;
+            })();
+            const latestUserText = latestUserUtterance ? String(latestUserUtterance.text).trim() : '';
+            const latestUserLabel = latestUserUtterance && latestUserUtterance.role === 'task' ? '委派任务' : '你';
+            const latestUserRole = latestUserUtterance ? String(latestUserUtterance.role ?? '') : '';
+            const latestUserKey = latestUserUtterance
+                ? `${String(latestUserUtterance.ts ?? '')}:${String(latestUserUtterance.role ?? '')}:${latestUserText}`
+                : '';
+            // 一行用户/委派字幕：出现后 4 秒自动消失；不因助手的回复而刷新，避免旧文本反复闪现。
+            useEffect(() => {
+                if (!latestUserKey || latestUserText === '') {
+                    userLineShownRef.current = '';
+                    setUserLine(null);
+                    return undefined;
+                }
+                if (userLineShownRef.current === latestUserKey)
+                    return undefined;
+                userLineShownRef.current = latestUserKey;
+                setUserLine({ role: latestUserRole, label: latestUserLabel, text: latestUserText });
+                const timer = setTimeout(() => setUserLine(null), USER_LINE_MS);
+                return () => clearTimeout(timer);
+            }, [latestUserKey, latestUserLabel, latestUserText, latestUserRole]);
             const sessionTitle = sessionInfo.id ? sessionInfo.title || sessionInfo.id : '';
             const sessionSubtitle = sessionInfo.phase !== 'ready' ? '正在加载会话…' : sessionInfo.id ? '会话 · ' + sessionTitle : '没有活动会话';
             const sessionHint = activePanelId !== null
@@ -2975,13 +3264,13 @@ void main() {
             const toggleMessagesCard = () => {
                 const next = !messagesOpen;
                 setMessagesOpen(next);
-                if (next && isNarrow)
+                if (next && narrowLayout)
                     setSettingsOpen(false);
             };
             const toggleSettingsCard = () => {
                 const next = !settingsOpen;
                 setSettingsOpen(next);
-                if (next && isNarrow)
+                if (next && narrowLayout)
                     setMessagesOpen(false);
             };
             const onHeaderPointerDown = (event) => {
@@ -3193,6 +3482,7 @@ void main() {
                 },
             }, h('div', {
                 className: 'ofish-orb',
+                ref: orbRef,
                 style: {
                     clipPath: 'circle(50% at 50% 50%)',
                     WebkitClipPath: 'circle(50% at 50% 50%)',
@@ -3238,6 +3528,24 @@ void main() {
                 disabled: screenDisabled,
                 onClick: () => toggleScreen(!screenOn),
             }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
+            const userLineBlock = userLine
+                ? h('div', {
+                    className: 'ofish-user-line',
+                    role: 'status',
+                    'data-role': userLine.role,
+                    title: userLine.text,
+                    style: (() => {
+                        const right = position ? position.right : 18;
+                        const bottom = position ? position.bottom : 18;
+                        const windowWidth = collapsed ? 76 : 372;
+                        const hasRoomOnLeft = frameSize.width <= 0 || right + windowWidth + 12 + 220 <= frameSize.width;
+                        return {
+                            right: (hasRoomOnLeft ? right + windowWidth + 12 : 12) + 'px',
+                            bottom: bottom + 16 + 'px',
+                        };
+                    })(),
+                }, h('span', { className: 'ofish-user-line-label' }, userLine.label), h('span', { className: 'ofish-user-line-text' }, userLine.text))
+                : null;
             const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed ? h('div', { className: 'ofish-orb-controls' }, cameraControl, screenControl) : null), !collapsed
                 ? h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel))
                 : null, !collapsed && (sessionBindingMismatch || sessionSwitchedDuringCall)
@@ -3396,7 +3704,7 @@ void main() {
                 }, iconClose(14))), h('div', { className: 'ofish-float-card-body' }, settingsPane))
                 : null;
             const cards = !collapsed && (messagesCard || settingsCard)
-                ? h('div', { className: 'ofish-float-cards' }, messagesCard, settingsCard)
+                ? h('div', { className: 'ofish-float-cards', ref: cardsRef }, messagesCard, settingsCard)
                 : null;
             const bottomBar = h('div', { className: 'ofish-bottom', ref: bottomBarRef }, lastError
                 ? h('div', { className: 'ofish-error' }, iconAlert(14), h('span', null, String(lastError)), avError
@@ -3449,9 +3757,19 @@ void main() {
             }, [collapsed]);
             const previewBottom = bottomBarH > 0 ? bottomBarH + 12 : 84;
             return h('div', {
-                className: 'ofish-floating' + (collapsed ? ' is-collapsed' : '') + (isNarrow ? ' is-narrow' : ''),
+                className: 'ofish-floating' + (collapsed ? ' is-collapsed' : '') + (narrowLayout ? ' is-narrow' : ''),
                 ref: rootRef,
-                style: { position: 'absolute', inset: 0, pointerEvents: 'none' },
+                style: {
+                    position: 'absolute',
+                    inset: 0,
+                    pointerEvents: 'none',
+                    ...(frameSize.width > 0 && frameSize.height > 0
+                        ? {
+                            '--ofish-frame-w': frameSize.width + 'px',
+                            '--ofish-frame-h': frameSize.height + 'px',
+                        }
+                        : {}),
+                },
             }, h('style', null, CSS), h('div', {
                 className: 'ofish-root ofish-window',
                 ref: windowRef,
@@ -3467,7 +3785,7 @@ void main() {
                     muted: true,
                     playsInline: true,
                 }), h('span', { className: 'ofish-cam-label' }, 'PREVIEW'))
-                : null), cards));
+                : null), cards), userLineBlock);
         }
         return {
             inject: ['slots', 'locale'],
