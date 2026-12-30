@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * .omni-prefs.json / .omni-history.json / .omni-memory.json / .omni-outbox.json。
  */
 const fsMock = vi.hoisted(() => ({
+  existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => {
     throw Object.assign(new Error('ENOENT: mocked test fs'), { code: 'ENOENT' });
   }),
@@ -20,6 +21,7 @@ const fsMock = vi.hoisted(() => ({
 }));
 
 vi.mock('node:fs', () => ({
+  existsSync: fsMock.existsSync,
   readFileSync: fsMock.readFileSync,
   statSync: fsMock.statSync,
 }));
@@ -43,6 +45,7 @@ const EXPECTED_ROUTES = [
   '/api/omni-fish/v4/key',
   '/api/omni-fish/v4/voice',
   '/api/omni-fish/v4/system-prompt',
+  '/api/omni-fish/v4/cua',
   '/api/omni-fish/v4/browser-url',
   '/api/omni-fish/v4/open-browser',
 ];
@@ -210,10 +213,10 @@ describe('apply() 插件装配', () => {
     apply(harness.ctx);
     // 证明 apply 读 .omni-* 走的是 mock fs（不会读取仓库里的真实数据）。
     expect(fsMock.readFileSync).toHaveBeenCalled();
-    expect(harness.ctx.tools.register).toHaveBeenCalledTimes(1);
-    expect(harness.tools).toHaveLength(1);
+    expect(harness.ctx.tools.register).toHaveBeenCalledTimes(2);
+    expect(harness.tools).toHaveLength(2);
 
-    const tool = harness.tools[0];
+    const tool = harness.tools.find((candidate) => candidate.name === 'omni_reply')!;
     expect(tool.name).toBe('omni_reply');
     expect(typeof tool.execute).toBe('function');
     expect(tool.parameters.type).toBe('object');
@@ -223,11 +226,15 @@ describe('apply() 插件装配', () => {
     expect(tool.description).toContain('delegate_task');
     // 工具注册走 ctx.effect，销毁时才卸载。
     expect(harness.effects.some((e) => e.label === 'omni-fish: tool omni_reply')).toBe(true);
+    const cuaTool = harness.tools.find((candidate) => candidate.name === 'agent_desktop');
+    expect(cuaTool, 'CUA 工具应由 CUA 开关按 step 条件启用').toBeDefined();
+    expect(cuaTool!.parameters.properties).toHaveProperty('command');
+    expect(cuaTool!.parameters.properties).toHaveProperty('args');
   });
 
   it('omni_reply 的 execute 在无任务时返回可解释的错误，不落盘', async () => {
     apply(harness.ctx);
-    const tool = harness.tools[0];
+    const tool = harness.tools.find((candidate) => candidate.name === 'omni_reply')!;
 
     expect(await tool.execute({ text: '' })).toMatchObject({ ok: false });
     expect(await tool.execute({ text: '结果' })).toMatchObject({ ok: false });
@@ -286,6 +293,8 @@ describe('apply() 插件装配', () => {
       video: boolean;
       tools: boolean;
       hasKey: boolean;
+      cua: boolean;
+      cuaAvailable: boolean;
       keyRef: string;
       voiceOptions: Array<{ value: string }>;
     };
@@ -295,6 +304,8 @@ describe('apply() 插件装配', () => {
       video: false,
       tools: true,
       hasKey: false,
+      cua: false,
+      cuaAvailable: false,
       keyRef: 'MINICPM_O_API_KEY',
     });
     expect(config.voiceOptions.map((option) => option.value)).toEqual(['zh', 'en']);
@@ -311,7 +322,7 @@ describe('apply() 插件装配', () => {
 
     expect([...harness.disposedRoutes].sort()).toEqual([...EXPECTED_ROUTES].sort());
     expect([...harness.disposedUpgrades]).toEqual(EXPECTED_UPGRADES);
-    expect(harness.disposedTools).toEqual(['omni_reply']);
+    expect(harness.disposedTools).toEqual(['omni_reply', 'agent_desktop']);
     // cleanup 幂等：直接再次调用 cleanup 不会重复卸载路由。
     const cleanup = harness.effects.find((e) => e.label === 'omni-fish: cleanup')!.dispose as () => void;
     cleanup();

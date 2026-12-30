@@ -14,6 +14,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
   - 重复委派不再去重拦截，按追加（amendment）投递：每次 `delegate_task` 都会实际投递（主任务再次 steer、独立任务再次起/追加 subagent），相同请求不会被忽略；与任务正文或已有 `amendments` 规范化后相同的文本不会重复写入追加列表。
   - 主任务/兼容独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
+- CUA 桌面操作：设置页「CUA · 桌面操作」开关；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时不注册；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
 - 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。
@@ -23,8 +24,8 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 
 ## 使用
 
-1. 本插件作为 DSH bundle 安装并启用后，Web GUI 右下角会出现 **omni-fish** 小圆球（默认收起；不再占用右侧栏 tab）；首次进入会直接展开并显示设置页；点击圆球直接开始/结束通话，点右上角向上箭头展开浮窗，小球可拖动。源码目录安装前需确保 `dist/` 已构建（`pnpm install && pnpm build`）；`package.json` 的 `exports` / `main` 指向 `dist/`（Host `./dist/index.js`、client `./dist/client.js`），`files` 包含 `dist` 与 `src`；根目录 `index.js` 只是兼容旧宿主入口缓存的薄桥。
-2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。
+1. 本插件作为 DSH bundle 安装并启用后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起；不再占用右侧栏 tab）；首次进入会直接展开并显示设置页；点击圆球直接开始/结束通话，点右上角向上箭头展开浮窗，小球可拖动。源码目录安装前需确保 `dist/` 已构建（`pnpm install && pnpm build`）；`package.json` 的 `exports` / `main` 指向 `dist/`（Host `./dist/index.js`、client `./dist/client.js`），`files` 包含 `dist` 与 `src`；根目录 `index.js` 只是兼容旧宿主入口缓存的薄桥。
+2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。需要 CUA 时先全局安装 `agent-desktop` 并确认权限，再打开「CUA · 桌面操作」；开启后下一次通话的系统提示词会附带 CUA 指令。
 3. 点击「开始视频通话」即可开始实时对话。摄像头在桌面 Electron 壳中通常不可用，需用「在浏览器中打开」。
 4. 需要把桌面共享给 omni 时，打开通话栏的「屏幕共享」开关（Chrome/安全上下文下可用）；已连接的音频模式需先结束、以视频模式重新开始。
 
@@ -43,3 +44,4 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - 麦克风语音转写依赖可选的 DSH speechToText；未启用 voice-input bundle 时历史里的 `user` 角色仅记录文本输入，圆球下方会退回显示最新委派任务文本。
 - 历史注入有上限（最近未压缩对话 20 条 / 约 6000 字符）；更旧内容由长期记忆 compact 承载，压缩失败会保留旧记忆。
 - 需要 DSH 0.2.2+；在 0.2.2-rc.5 上验证。
+- CUA 依赖全局 agent-desktop 与 macOS 辅助功能/屏幕录制权限；完成后必须让用户本人检查结果。

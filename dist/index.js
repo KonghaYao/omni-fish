@@ -16,6 +16,7 @@ import { delegateTaskToolFor } from './lib/tools.js';
 import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS, taskMatchesMessage, isDuplicateTranscriptEntry, mergeAssistantTranscriptChunks, toolCallTranscriptText, dedupeTranscriptList, omniStandaloneText, dedupeAmendments, } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
+import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
 import { MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
@@ -103,6 +104,7 @@ export function apply(ctx, config = {}) {
         tools: config.tools !== false,
         quality: config.quality === 'hd' ? 'hd' : 'sd',
         systemPrompt: typeof config.systemPrompt === 'string' ? config.systemPrompt : '',
+        cua: config.cua === true,
     };
     try {
         const saved = JSON.parse(readFileSync(PREFS_PATH, 'utf8'));
@@ -118,12 +120,17 @@ export function apply(ctx, config = {}) {
         }
         if (saved && typeof saved.voiceRef === 'string')
             prefs.voiceRef = saved.voiceRef;
+        if (saved && typeof saved.cua === 'boolean')
+            prefs.cua = saved.cua;
     }
     catch {
         /* 无本地偏好或解析失败：用默认值 */
     }
     const defaultSystemPrompt = typeof config.systemPrompt === 'string' && config.systemPrompt !== '' ? config.systemPrompt : DEFAULT_SYSTEM_PROMPT;
-    const effectiveSystemPrompt = () => (prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt);
+    const effectiveSystemPrompt = () => {
+        const base = prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt;
+        return prefs.cua ? `${base}\n\n${CUA_SYSTEM_PROMPT}` : base;
+    };
     /** tts_prompt_audio 的上线形状：audioRef（semantic-v5 协议的 audioRefSchema）或 raw（裸 base64，兼容旧端点）。 */
     const ttsPromptShape = config.ttsPromptShape === 'raw' ? 'raw' : 'audioRef';
     /**
@@ -195,6 +202,7 @@ export function apply(ctx, config = {}) {
             systemPrompt: prefs.systemPrompt,
             refAudioLang: prefs.refAudioLang,
             voiceRef: prefs.voiceRef,
+            cua: prefs.cua,
         }, null, 2), 'utf8');
     };
     let historyCleaned = false;
@@ -1466,6 +1474,8 @@ export function apply(ctx, config = {}) {
                 prefs.tools = body.tools;
             if (body.quality === 'sd' || body.quality === 'hd')
                 prefs.quality = body.quality;
+            if (body.cua === true || body.cua === false)
+                prefs.cua = body.cua;
         }
         return { ...prefs };
     };
@@ -1651,6 +1661,8 @@ export function apply(ctx, config = {}) {
             video: prefs.video,
             tools: prefs.tools,
             quality: prefs.quality,
+            cua: prefs.cua,
+            cuaAvailable: isAgentDesktopAvailable(),
             hasKey: (await resolveApiKey()) !== '',
             keyRef,
             systemPrompt: prefs.systemPrompt,
@@ -1780,6 +1792,26 @@ export function apply(ctx, config = {}) {
     });
     register({
         kind: 'exact',
+        path: '/api/omni-fish/v4/cua',
+        handler: async (req, res) => {
+            const body = await readJson(req);
+            const enabled = body.enabled === true;
+            if (enabled && !isAgentDesktopAvailable()) {
+                sendJson(res, { ok: false, error: '未找到全局 agent-desktop；请先运行 npm install -g agent-desktop' }, 400);
+                return;
+            }
+            prefs.cua = enabled;
+            try {
+                await savePrefsFile();
+                sendJson(res, { ok: true, cua: prefs.cua, cuaAvailable: isAgentDesktopAvailable() });
+            }
+            catch (error) {
+                sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+            }
+        },
+    });
+    register({
+        kind: 'exact',
         path: '/api/omni-fish/v4/browser-url',
         resource: async () => {
             try {
@@ -1861,6 +1893,21 @@ export function apply(ctx, config = {}) {
         }
         catch (error) {
             console.warn('omni-fish: 注册 omni_reply 工具失败', error);
+        }
+    }
+    // CUA：仅在用户打开开关时向 DSH agent 暴露 agent_desktop；when 每个 step 重新求值。
+    if (typeof ctx.tools?.register === 'function') {
+        try {
+            ctx.effect(() => ctx.tools.register({
+                ...AGENT_DESKTOP_TOOL,
+                execute: async (args, exec) => {
+                    const result = await runAgentDesktop(args, { signal: exec?.signal });
+                    return result.envelope ?? result;
+                },
+            }, { when: () => prefs.cua === true }), 'omni-fish: tool agent_desktop');
+        }
+        catch (error) {
+            console.warn('omni-fish: 注册 agent_desktop 工具失败', error);
         }
     }
     let cleaned = false;

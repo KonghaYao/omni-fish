@@ -733,7 +733,7 @@ window.__ModuleLoader__.load({
   contain: layout style;
 }
 .ofish-floating .ofish-window {
-  position: absolute; right: 18px; bottom: 18px;
+  position: absolute; top: 24px; left: 50%; transform: translateX(-50%); right: auto; bottom: auto;
   display: flex; flex-direction: column;
   width: 372px; max-width: calc(100% - 24px); max-height: calc(100% - 24px);
   pointer-events: auto;
@@ -927,6 +927,7 @@ window.__ModuleLoader__.load({
 
 /* 窄屏：卡片进入窗口流内，一次只保留一张；宽屏卡片仍在左侧浮层 */
 .ofish-floating.is-narrow .ofish-window { overflow-y: auto; }
+.ofish-floating.is-default-position .ofish-float-cards { top: 0; bottom: auto; align-items: flex-start; }
 .ofish-floating.is-narrow .ofish-float-cards {
   position: static; right: auto; bottom: auto;
   align-items: stretch; justify-content: stretch;
@@ -1955,6 +1956,17 @@ void main() {
                 'aria-pressed': value === o.value,
             }, o.label)));
         }
+        function Switch({ checked, onChange, disabled, label }) {
+            return h('button', {
+                type: 'button',
+                role: 'switch',
+                'aria-checked': !!checked,
+                'aria-label': label || '切换',
+                className: 'ofish-switch' + (checked ? ' is-on' : ''),
+                disabled: !!disabled,
+                onClick: () => onChange(!checked),
+            }, h('span', { className: 'ofish-switch-thumb' }));
+        }
         function Section({ title, extra, children }) {
             return h('section', { className: 'ofish-card' }, title
                 ? h('div', { className: 'ofish-card-head' }, h('span', { className: 'ofish-card-title' }, title), extra ? h('span', { className: 'ofish-card-extra' }, extra) : null)
@@ -2060,6 +2072,8 @@ void main() {
                 keyRef: '',
                 systemPrompt: '',
                 defaultSystemPrompt: '',
+                cua: false,
+                cuaAvailable: false,
             });
             const [status, setStatus] = useState({
                 status: 'idle',
@@ -2089,6 +2103,10 @@ void main() {
             const [voiceAdvanced, setVoiceAdvanced] = useState(false);
             const [savingVoice, setSavingVoice] = useState(false);
             const [voiceMsg, setVoiceMsg] = useState(null);
+            const [cua, setCua] = useState(false);
+            const [cuaAvailable, setCuaAvailable] = useState(false);
+            const [savingCua, setSavingCua] = useState(false);
+            const [cuaMsg, setCuaMsg] = useState(null);
             // ---- 音视频（麦克风/摄像头/播放） ----
             const [avError, setAvError] = useState(null);
             const [speaking, setSpeaking] = useState(false);
@@ -2170,6 +2188,8 @@ void main() {
                             : '');
                     setVoiceLang(c.refAudioLang === 'en' ? 'en' : 'zh');
                     setVoiceRef(typeof c.voiceRef === 'string' ? c.voiceRef : '');
+                    setCua(c.cua === true);
+                    setCuaAvailable(c.cuaAvailable === true);
                     setConfigLoaded(true);
                 })
                     .catch(() => { });
@@ -3076,6 +3096,35 @@ void main() {
                     }
                 }
             }, []);
+            const saveCua = (enabled) => {
+                if (savingCua)
+                    return;
+                if (enabled && !cuaAvailable) {
+                    setCuaMsg({ ok: false, text: '未检测到 agent-desktop，请先全局安装后刷新设置页' });
+                    return;
+                }
+                setSavingCua(true);
+                setCuaMsg(null);
+                fetch('/api/omni-fish/v4/cua', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled }),
+                })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok !== false) {
+                        setCua(res.cua === true);
+                        setCuaAvailable(res.cuaAvailable !== false);
+                        setCuaMsg({ ok: true, text: '已保存（下次开始通话生效）' });
+                        setConfig((c) => Object.assign({}, c, { cua: res.cua === true, cuaAvailable: res.cuaAvailable !== false }));
+                    }
+                    else {
+                        setCuaMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+                    }
+                })
+                    .catch((err) => setCuaMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+                    .finally(() => setSavingCua(false));
+            };
             const saveVoice = () => {
                 if (savingVoice)
                     return;
@@ -3551,6 +3600,9 @@ void main() {
                 disabled: screenDisabled,
                 onClick: () => toggleScreen(!screenOn),
             }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
+            // 默认位置在 frame 顶部居中；宽屏卡片在窗口左侧时，把整个「卡片+窗口」组居中，避免卡片被 frame 裁掉。
+            const defaultCardCount = collapsed ? 0 : (messagesOpen ? 1 : 0) + (settingsOpen ? 1 : 0);
+            const defaultCardShift = !narrowLayout ? defaultCardCount * 187 : 0;
             const userLineBlock = userLine
                 ? h('div', {
                     className: 'ofish-user-line',
@@ -3558,13 +3610,18 @@ void main() {
                     'data-role': userLine.role,
                     title: userLine.text,
                     style: (() => {
-                        const right = position ? position.right : 18;
-                        const bottom = position ? position.bottom : 18;
+                        if (!position) {
+                            const windowWidth = collapsed ? 76 : 372;
+                            return {
+                                top: '48px',
+                                right: `calc(50% + ${windowWidth / 2 + 12 - defaultCardShift}px)`,
+                            };
+                        }
                         const windowWidth = collapsed ? 76 : 372;
-                        const hasRoomOnLeft = frameSize.width <= 0 || right + windowWidth + 12 + 220 <= frameSize.width;
+                        const hasRoomOnLeft = frameSize.width <= 0 || position.right + windowWidth + 12 + 220 <= frameSize.width;
                         return {
-                            right: (hasRoomOnLeft ? right + windowWidth + 12 : 12) + 'px',
-                            bottom: bottom + 16 + 'px',
+                            right: (hasRoomOnLeft ? position.right + windowWidth + 12 : 12) + 'px',
+                            bottom: position.bottom + 16 + 'px',
                         };
                     })(),
                 }, h('span', { className: 'ofish-user-line-label' }, userLine.label), h('span', { className: 'ofish-user-line-text' }, userLine.text))
@@ -3659,7 +3716,21 @@ void main() {
                     fontSize: 11,
                     lineHeight: 1.5,
                 },
-            }, String(config.defaultSystemPrompt || '')))), h(Section, { title: '麦克风与摄像头权限' }, h('div', { className: 'ofish-help' }, '声音和视频录制默认开启。若被系统或浏览器拒绝，请在地址栏站点权限或系统「隐私与安全性」中允许访问后点「重试授权」。'), IS_DESKTOP
+            }, String(config.defaultSystemPrompt || '')))), h(Section, {
+                title: 'CUA · 桌面操作',
+                extra: h('span', { className: 'ofish-tag' + (cua && cuaAvailable ? ' is-ok' : '') }, !cuaAvailable ? '未安装' : cua ? '已开启' : '关闭'),
+            }, h('div', { className: 'ofish-inline', style: { justifyContent: 'space-between', gap: 10 } }, h('span', { className: 'ofish-field-label', style: { marginBottom: 0 } }, '允许后台操作用户桌面'), h(Switch, {
+                checked: cua,
+                disabled: savingCua || (!cua && !cuaAvailable),
+                onChange: saveCua,
+                label: 'CUA 桌面操作',
+            })), h('div', { className: 'ofish-help' }, '开启后，omni 可通过后台主 agent 使用 agent-desktop 查看并操作桌面应用；需要 omni 看当前画面时，请同时打开浮窗的「屏幕共享」。操作完成后请由你本人检查结果，危险或不可逆动作仍需先确认。'), h('div', { className: 'ofish-help' }, cuaAvailable
+                ? '已检测到全局 agent-desktop。首次使用可先运行 agent-desktop status 检查辅助功能与屏幕录制权限。'
+                : '未检测到全局 agent-desktop。请先运行 npm install -g agent-desktop，再刷新设置页。'), h('div', { className: 'ofish-help' }, '开启后会在系统提示词末尾自动追加 CUA 指令（下次通话生效）。'), cuaMsg
+                ? h('div', {
+                    className: 'ofish-inline-msg ' + (cuaMsg.ok ? 'is-ok' : 'is-err'),
+                }, cuaMsg.text)
+                : null), h(Section, { title: '麦克风与摄像头权限' }, h('div', { className: 'ofish-help' }, '声音和视频录制默认开启。若被系统或浏览器拒绝，请在地址栏站点权限或系统「隐私与安全性」中允许访问后点「重试授权」。'), IS_DESKTOP
                 ? h('button', {
                     type: 'button',
                     onClick: openInBrowser,
@@ -3780,7 +3851,10 @@ void main() {
             }, [collapsed]);
             const previewBottom = bottomBarH > 0 ? bottomBarH + 12 : 84;
             return h('div', {
-                className: 'ofish-floating' + (collapsed ? ' is-collapsed' : '') + (narrowLayout ? ' is-narrow' : ''),
+                className: 'ofish-floating' +
+                    (collapsed ? ' is-collapsed' : '') +
+                    (narrowLayout ? ' is-narrow' : '') +
+                    (position ? '' : ' is-default-position'),
                 ref: rootRef,
                 style: {
                     position: 'absolute',
@@ -3796,7 +3870,17 @@ void main() {
             }, h('style', null, CSS), h('div', {
                 className: 'ofish-root ofish-window',
                 ref: windowRef,
-                style: position ? { right: position.right + 'px', bottom: position.bottom + 'px' } : undefined,
+                style: position
+                    ? {
+                        right: position.right + 'px',
+                        bottom: position.bottom + 'px',
+                        top: 'auto',
+                        left: 'auto',
+                        transform: 'none',
+                    }
+                    : defaultCardShift > 0
+                        ? { left: `calc(50% + ${defaultCardShift}px)` }
+                        : undefined,
             }, h('div', { className: 'ofish-window-shell' }, !collapsed ? topBar : null, chatPane, !collapsed ? bottomBar : null, cameraOn
                 ? h('div', {
                     className: 'ofish-cam-preview',

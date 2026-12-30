@@ -315,13 +315,13 @@ const sectionCards: SectionCard[] = topLevelChildren.flatMap((node, childIndex) 
 });
 
 describe('settings tab layout', () => {
-  it('存在 4 张顶层卡片，且顺序为 服务连接 → 系统提示词 → 麦克风与摄像头权限 → 声音', () => {
-    expect(sectionCards.map((card) => card.title)).toHaveLength(4);
+  it('存在 5 张顶层卡片，且顺序为 服务连接 → 系统提示词 → CUA · 桌面操作 → 麦克风与摄像头权限 → 声音', () => {
+    expect(sectionCards.map((card) => card.title)).toHaveLength(5);
 
     const titles = sectionCards.map((card) => card.title ?? '');
     // 合并后的卡片仍以「服务连接」命名（允许带后缀，如“服务连接与 API Key”）。
     expect(titles[0]).toContain('服务连接');
-    expect(titles.slice(1)).toEqual(['系统提示词', '麦克风与摄像头权限', '声音']);
+    expect(titles.slice(1)).toEqual(['系统提示词', 'CUA · 桌面操作', '麦克风与摄像头权限', '声音']);
 
     // 服务连接之后不允许再出现单独的 API Key 顶层卡片。
     expect(

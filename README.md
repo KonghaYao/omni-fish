@@ -8,6 +8,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 
 - **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
 - **摄像头预览**：开启摄像头时，浮窗内显示镜像预览小窗（4:3，PREVIEW），并自动上移避开底部控件。
+- **CUA 桌面操作（可选）**：设置里打开「CUA · 桌面操作」后，DSH 主 agent 才会获得 `agent_desktop` 工具，通过全局安装的 [`agent-desktop`](https://github.com/vercel-labs/agent-desktop) CLI 读取可访问性树并操作桌面应用；omni 负责通过 `delegate_task` 下发目标，后台观察/操作/验证，完成后由用户本人检查。授权、危险操作确认和 headless 规则写在工具说明与 omni 提示词里；开关关闭时工具不注册。首次使用请先安装：`npm install -g agent-desktop`，并运行 `agent-desktop status` 检查辅助功能/屏幕录制权限。
 - **屏幕共享（录屏）**：通话栏的「屏幕共享」开关通过标准浏览器 `navigator.mediaDevices.getDisplayMedia()` 捕获用户桌面/窗口（浏览器会弹选择器），左下角显示不镜像的屏幕预览小窗，并以 1fps JPEG 通过现有视频帧通道发给 omni。未连接时开启会自动切到视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示先结束通话再以视频模式开始；屏幕画面优先于摄像头。需要使用 Chrome 打开 Web GUI（安全上下文），桌面 App 的 Electron 权限层通常拒绝媒体采集；断开/停止共享/浏览器选择器里点「停止共享」都会自动清理。
 - **训练版 `delegate_task` 工具面**
   - 与 MiniCPM-o 5.5 训练版一致：`delegate_task` 只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/收窄条件、换题、取消、催问进度都写在 `message` 里，追加时把新条件并入完整任务。
@@ -17,7 +18,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。
-- **清晰的界面**：右下角 omni-fish 浮窗。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒没有新的回应/动态则自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现；首次进入直接展开并显示设置页。摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
+- **清晰的界面**：顶部居中的 omni-fish 浮窗（可拖动到其他位置）。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒没有新的回应/动态则自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现；首次进入直接展开并显示设置页。摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
 - **无原生依赖**：源码是 TypeScript，构建产物是纯 JS；运行时只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
@@ -66,6 +67,7 @@ flowchart LR
 - DeepSeek Harness（DSH）桌面端 / Web 端，**0.2.2+**（在 0.2.2-rc.5 上验证）。
 - MiniCPM-o 5.5 实时端点（默认指向 ModelBest 托管 API：`wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5`）。
 - 一个 MiniCPM-o API Key（在设置页保存，或通过 DSH 凭据引用传入）。
+- 可选的 CUA：全局 `agent-desktop`（`npm install -g agent-desktop`）及 macOS 辅助功能/屏幕录制权限；未安装时 CUA 开关保持关闭。
 
 **作为 DSH plugin bundle 安装**
 
@@ -74,7 +76,7 @@ flowchart LR
    dsh plugin --profile <your-profile> add /path/to/omni-fish
    ```
 2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
-3. 打开某个会话后，Web GUI 右下角会出现 **omni-fish** 小圆球（默认收起）；首次进入（没有浮窗 localStorage 偏好）时会自动展开并直接显示设置页，完成服务连接后再收起。点击圆球直接开始/结束通话，悬停圆球后点击右上角的向上箭头展开浮窗；小球可拖动。
+3. 打开某个会话后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起）；首次进入（没有浮窗 localStorage 偏好）时会自动展开并直接显示设置页，完成服务连接后再收起。点击圆球直接开始/结束通话，悬停圆球后点击右上角的向上箭头展开浮窗；小球可拖动。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
 
@@ -118,6 +120,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 ### 设置卡片（浮窗内）
 
 - **服务连接**：一张合并卡片，包含只读 endpoint 与 API Key 输入；Key 保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
+- **CUA · 桌面操作**：开关决定后台主 agent 是否获得 `agent_desktop` 工具；开启会在 omni 系统提示词末尾追加 CUA 指令（下次通话生效）；需要 omni 看当前画面时请同时打开「屏幕共享」。
 - **声音**：`refAudioLang`（中文 / English，内置音色）；「高级 · 私有化部署」折叠区（默认收起）里是 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16，音色克隆）——**需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点会忽略它**；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
 - **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
@@ -127,13 +130,13 @@ pnpm check            # format:check + lint + typecheck + test + build
 ### 本地持久化文件（都在包根目录，不写入 `dist/`，已加入 `.gitignore`）
 
 - `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。transcript 角色有 `user` / `assistant` / `task` / `agent` / `tool` / `error`；omni 每次工具调用都会记一条 `tool` 消息（形如 `delegate_task：<message>`），同一轮 omni 语音产生的相邻 `assistant` 分片会在 3 秒窗口内合并为一条。
-- `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef }`。
+- `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef, cua }`。
 - `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文，`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
 - 注入上限：长期记忆作为独立一段注入；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。
 
 ## 使用
 
-1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，点击右下角 **omni-fish** 小圆球直接开始/结束通话，点圆球右上角的向上箭头展开消息/设置浮窗。
+1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，点击顶部居中的 **omni-fish** 小圆球直接开始/结束通话，点圆球右上角的向上箭头展开消息/设置浮窗。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
@@ -179,7 +182,8 @@ omni-fish/
 - **历史注入上限**：最近未压缩对话仍最多 20 条 / 6000 字符；更旧的对话靠长期记忆 compact 保留（可检索度取决于压缩质量，不保证逐字细节）。
 - **长期记忆压缩**：只由 subagent 改写（需要主 agent 与 subagent 服务在线）；压缩失败/超时会保留旧 compact；`systemPrompt` 与 compact 不会互相覆盖。
 - **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。
-- **权限**：浏览器/系统需允许麦克风与摄像头；Electron 桌面壳可能只能麦克风，摄像头需用浏览器 Web GUI。
+- **权限**：浏览器/系统需允许麦克风与摄像头；Electron 桌面壳可能只能麦克风，摄像头需用浏览器 Web GUI。CUA 需要 macOS 辅助功能与屏幕录制权限；工具默认 headless，只有用户明确要求可见/物理操作时才使用 `--headed`。
+- **CUA 的最终检查由人完成**：后台可以读取/操作桌面，但危险或不可逆动作必须先在对话中确认；完成后应让用户检查结果，不应把工具返回当作已获用户确认。
 - 需要 DSH 0.2.2+；构建与接口基于该版本验证。
 
 ## 致谢 / 参考

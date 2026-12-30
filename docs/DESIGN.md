@@ -17,6 +17,8 @@
 | `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本                                                               |
 | `src/lib/transcript.ts`     | transcript 合并/去重、工具调用记录与委派消息前缀纯函数                                                                               |
 | `src/lib/tools.ts`          | 训练版 `delegate_task` 工具定义（zh / en）                                                                                           |
+| `src/lib/agent-desktop.ts`  | CUA 桥接：agent-desktop 可执行文件发现、参数校验、命令执行、DSH `agent_desktop` 工具定义与 omni CUA 提示词                           |
+| `src/lib/user-speech.ts`    | 可选用户语音转写：PCM16 能量端点分段、canonical WAV 与 DSH `speechToText` 队列                                                       |
 
 `src/` 由 `tsc` 构建到 `dist/`；`package.json` 的 `exports`（`.` → `dist/index.js`，`./client` → `dist/client.js`）指向 `dist`，`files` 包含 `dist` 与 `src`。根目录 `index.js` 仅作为已运行宿主缓存旧入口的兼容桥（`export * from './dist/index.js'`）。`.omni-*` 状态固定在包根目录，构建不会清理。
 
@@ -72,11 +74,12 @@
 
 ## 浮窗与卡片
 
-- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；默认收起为右下角 76px 圆球，悬停后点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。首次进入（localStorage 无 `ofish.floating.v2`）时直接展开并打开设置页，已有用户保持上次状态。浮窗用 root `ResizeObserver` 实测 overlay frame，尺寸、卡片和夹紧均以 frame 为基准（不用 `100vw/100vh`），避免被上下左右裁剪；最新 `user` / `task` 文本作为浮窗外的一行字幕短暂出现（4 秒没有新的对话动态则自动消失），不参与浮窗尺寸。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
+- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；默认收起为顶部居中 76px 圆球（可拖动到任意位置），悬停后点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。首次进入（localStorage 无 `ofish.floating.v2`）时直接展开并打开设置页，已有用户保持上次状态。浮窗用 root `ResizeObserver` 实测 overlay frame，尺寸、卡片和夹紧均以 frame 为基准（不用 `100vw/100vh`），避免被上下左右裁剪；最新 `user` / `task` 文本作为浮窗外的一行字幕短暂出现（4 秒没有新的对话动态则自动消失），不参与浮窗尺寸。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
 - **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；点击圆球直接开始/结束通话（收起态也是这样），向上箭头仅悬停或键盘聚焦时出现，才展开浮窗；圆球可拖动。最小化不停止通话/音频。麦克风与 omni 播放链路各挂一个 `AnalyserNode`，约 33fps 读取 RMS、频谱质心与高频能量，平滑后以 `--ofish-audio-scale` 驱动 orb 轻微放大（不触发 React 重渲染）。
 - **消息详情 / 设置**：两个独立卡片；已有用户默认关闭，首次进入自动打开设置；从主浮窗顶部按钮打开，各有标题与关闭按钮；窄屏一次只显示一张，宽屏可并排；卡片不独立持有媒体/轮询引擎。
+- **CUA 桌面操作**：设置开关存 `.omni-prefs.json`；Host 在关闭时不注册 `agent_desktop`，开启时通过 `tools.register` 的 `when` 条件按 step 暴露。工具调用全局 `agent-desktop` CLI，参数校验后以 spawn 执行（默认 headless），返回 JSON envelope；工具说明要求先读 `skills get desktop/platform`、snapshot 后按 ref 操作并验证、危险操作先确认、完成后让用户本人检查。`effectiveSystemPrompt()` 在开关开启时把 `CUA_SYSTEM_PROMPT` 追加到用户提示词/默认提示词末尾（下次通话生效）。
 - **摄像头与屏幕共享**：从底部栏移到圆球旁的悬浮圆形控件；默认关闭。未连接时开启摄像头进入视频模式（可先预览）；开启屏幕共享会弹浏览器选择器并进入视频模式。通话中纯语音模式禁止切视频，视频模式可切换；屏幕帧优先于摄像头，结束通话会停止屏幕共享。
-- **设置顺序**：服务连接（合并 API Key） → 系统提示词 → 麦克风与摄像头权限 → 声音。强调色统一为蓝色（`--ofish-accent: #2563eb`），不改 DSH 全局主题与 orb WebGL 颜色。
+- **设置顺序**：服务连接（合并 API Key） → 系统提示词 → CUA · 桌面操作 → 麦克风与摄像头权限 → 声音。强调色统一为蓝色（`--ofish-accent: #2563eb`），不改 DSH 全局主题与 orb WebGL 颜色。
 - **摄像头预览**：开启摄像头时显示在浮窗内（`.ofish-cam-preview`，4:3 镜像小窗）；根据底部控件高度调整位置，避免遮挡。
 - **屏幕共享**：圆球旁「屏幕共享」悬浮控件调用标准 `navigator.mediaDevices.getDisplayMedia({video:true,audio:false})`；成功后显示不镜像的屏幕预览（`.ofish-cam-preview.is-screen`，16:9），每 1s 用 canvas 截 JPEG 通过音频 WebSocket `{type:'video', data}` 发给 Host（与摄像头共用 `currentVideoFrame`）。屏幕优先于摄像头：开启时停止摄像头帧发送，关闭后若摄像头开关仍开则恢复；未连接时开启会进入视频模式；已连接的音频模式会拒绝并提示。`track.onended`、断开连接、卸载都会清理屏幕流与定时器。
 
@@ -91,4 +94,4 @@
 - semantic-v5 托管端点实测 `session.created` 不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason = unreported`），且文档称 v5 不上传本机参考音频；托管端很可能不支持自定义音色，默认/实际音色靠 `ref_audio_lang` 选 zh / en。`ttsPromptShape: 'raw'` 可切回旧形状排查；v4/自建部署可能才支持参考音频。
 - 启用 DSH `speechToText` 时，用户语音才以 user 文本进入历史；需先安装/启用 voice-input bundle 并准备 provider（本地 SenseVoice 首次使用可能需要下载模型）。历史注入有 20 条 / 6000 字符上限。
 - 刷新/重启后不会恢复旧 WebSocket 连接，需重新开始通话；上下文靠注入恢复。
-- 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。
+- 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。CUA 还需全局 agent-desktop 与系统辅助功能/屏幕录制权限；本仓库只封装其 CLI，不提供权限授予。
