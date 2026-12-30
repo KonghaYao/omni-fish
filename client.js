@@ -263,37 +263,37 @@ window.__ModuleLoader__.load({
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
   background:
-    radial-gradient(ellipse at 36% 32%, rgba(255,255,255,.98), rgba(255,255,255,.20) 58%, rgba(255,255,255,0) 78%),
-    radial-gradient(ellipse at 62% 92%, rgba(255,255,255,.7), rgba(255,255,255,0) 70%);
-  filter: blur(9px); transform: rotate(-14deg); pointer-events: none;
+    radial-gradient(ellipse at 36% 30%, rgba(255,255,255,.85), rgba(255,255,255,.15) 58%, rgba(255,255,255,0) 80%),
+    radial-gradient(ellipse at 62% 92%, rgba(255,255,255,.6), rgba(255,255,255,0) 70%);
+  filter: blur(14px); transform: rotate(-14deg); pointer-events: none;
 }
 /* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
 .ofish-orb-blob {
   position: absolute; border-radius: 50%; pointer-events: none; z-index: 2;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  filter: blur(11px); mix-blend-mode: multiply;
+  filter: blur(7px); mix-blend-mode: multiply;
   opacity: var(--aurora-opacity, .9);
   will-change: transform; rotate: var(--ribbon-rotate, 0deg);
   transition: opacity .5s ease;
 }
 .ofish-orb-blob.is-1 {
-  width: 128%; height: 32%; left: -14%; top: 24%; --ribbon-rotate: -9deg;
+  width: 128%; height: 26%; left: -14%; top: 28%; --ribbon-rotate: -9deg;
   background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 26%, var(--aur-c,#a15cff) 52%, var(--aur-d,#58c8ff) 78%, var(--aur-a,#ff4aa5));
   animation: ofish-ribbon-a 9s ease-in-out infinite;
 }
 .ofish-orb-blob.is-2 {
-  width: 88%; height: 24%; right: -16%; top: 49%; --ribbon-rotate: 5deg;
+  width: 84%; height: 18%; right: -14%; top: 50%; --ribbon-rotate: 5deg;
   background: linear-gradient(90deg, var(--aur-e,#4a8bff), var(--aur-d,#58c8ff) 46%, var(--aur-c,#a15cff));
   animation: ofish-ribbon-b 11s ease-in-out infinite;
 }
 .ofish-orb-blob.is-3 {
-  width: 66%; height: 19%; left: 2%; top: 52%; --ribbon-rotate: -4deg;
+  width: 60%; height: 14%; left: 4%; top: 54%; --ribbon-rotate: -4deg;
   background: linear-gradient(90deg, var(--aur-f,#ffb84d), var(--aur-g,#ffe28a) 52%, var(--aur-f,#ffb84d));
   animation: ofish-ribbon-c 12s ease-in-out infinite;
 }
 .ofish-orb-blob.is-4 {
-  width: 48%; height: 15%; left: 8%; top: 22%; --ribbon-rotate: 8deg;
+  width: 42%; height: 11%; left: 12%; top: 26%; --ribbon-rotate: 8deg;
   background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 55%, var(--aur-c,#a15cff));
   animation: ofish-ribbon-b 10s ease-in-out infinite reverse;
 }
@@ -352,8 +352,8 @@ window.__ModuleLoader__.load({
 .ofish-orb-wrap[data-state="idle"] {
   --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
   --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
-  --aur-a: #c9cde8; --aur-b: #dbd0ec; --aur-c: #b9c2e2; --aur-d: #bfd8e8; --aur-e: #c5cdf0; --aur-f: #e6d9c2; --aur-g: #efe7cd;
-  --aurora-opacity: .5;
+  --aur-a: #d1b8e8; --aur-b: #e6c2ef; --aur-c: #b9c0e6; --aur-d: #b8dcf2; --aur-e: #c2cdf2; --aur-f: #ecd6b2; --aur-g: #f3e6bd;
+  --aurora-opacity: .62;
 }
 .ofish-orb-wrap[data-state="listening"] {
   --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
