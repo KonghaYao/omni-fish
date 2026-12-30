@@ -8,7 +8,8 @@
  *   - 插件通过 DSH 的 `shell.overlay` slot 注册浮动窗口，不再注册 sidebar 的 tab/body/title；
  *   - 存在浮动组件、orb 启动器与折叠（collapsed）状态；
  *   - 摄像头 / 屏幕共享控件在浮动层的 orb 控件区，而不再留在旧的底部通话栏；
- *   - 消息详情与设置是两张独立卡片，默认都关闭，且不再作为顶层 tab 渲染；
+ *   - 消息详情与设置是两张独立卡片；已有用户默认关闭，首次进入自动展开并打开设置；
+ *     且不再作为顶层 tab 渲染；
  *   - 视频 / 屏幕共享状态默认关闭；
  *   - 设置卡片保留「服务连接（合并 API Key）→ 系统提示词 → 麦克风与摄像头权限 → 声音」的顺序。
  *
@@ -641,13 +642,24 @@ describe('摄像头与屏幕共享控件位于浮动层', () => {
   });
 });
 
-describe('消息详情与设置是默认关闭的独立卡片', () => {
-  it('messagesOpen / settingsOpen 默认都是 false', () => {
-    for (const name of ['messagesOpen', 'settingsOpen']) {
-      const state = stateByName(name);
-      expect(state, `缺少 ${name} 状态`).toBeDefined();
-      expect(isClosedInitializer(state!.initializer), `${name} 的初始值必须是 false`).toBe(true);
-    }
+describe('消息详情与设置的默认态（首次进入自动显示设置）', () => {
+  it('messagesOpen 默认 false；无 localStorage 偏好时直接展开并打开 settingsOpen', () => {
+    const messages = stateByName('messagesOpen');
+    expect(messages, '缺少 messagesOpen 状态').toBeDefined();
+    expect(isClosedInitializer(messages!.initializer), 'messagesOpen 的初始值必须是 false').toBe(true);
+
+    const settings = stateByName('settingsOpen');
+    expect(settings, '缺少 settingsOpen 状态').toBeDefined();
+    expect(sourceFile.text, '需要检测 localStorage 中的 FLOAT_PREFS_KEY 来判断首次进入').toMatch(
+      /function hasStoredFloatingPrefs\(\)/,
+    );
+    expect(sourceFile.text, '首次进入时应把 settingsOpen 初始化为真').toMatch(/useState\(firstRun\)/);
+    expect(sourceFile.text, '首次进入时应展开浮窗').toMatch(
+      /useState\(firstRun \? false : initialPrefs\.collapsed !== false\)/,
+    );
+    expect(sourceFile.text, '已有用户仍需恢复原有的卡片默认关闭/设置开关').toMatch(
+      /initialPrefs\.settingsOpen === true/,
+    );
   });
 
   it('两个卡片有各自的浮层卡片 surface（ofish-float-card），并引用各自的 pane', () => {

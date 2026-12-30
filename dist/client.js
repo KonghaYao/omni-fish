@@ -1974,6 +1974,16 @@ void main() {
                 return {};
             }
         }
+        function hasStoredFloatingPrefs() {
+            if (typeof window === 'undefined' || !window.localStorage)
+                return true;
+            try {
+                return window.localStorage.getItem(FLOAT_PREFS_KEY) !== null;
+            }
+            catch {
+                return true;
+            }
+        }
         // overlay 没有 ownerProps.sessionId：从标准 useSessions 里取 retainedBy.mainView > 0 的活动会话。
         function selectCurrentSession(state) {
             if (!state || typeof state !== 'object' || !state.byId) {
@@ -2011,12 +2021,17 @@ void main() {
             const sessionInfo = props.useSessions(selectCurrentSession, sameSessionInfo);
             const activePanelId = props.usePanelInfo((state) => state.activePanelId);
             const initialPrefsRef = useRef(null);
+            const firstRunRef = useRef(null);
             if (initialPrefsRef.current === null)
                 initialPrefsRef.current = readFloatingPrefs();
+            if (firstRunRef.current === null)
+                firstRunRef.current = !hasStoredFloatingPrefs();
             const initialPrefs = initialPrefsRef.current;
-            const [collapsed, setCollapsed] = useState(initialPrefs.collapsed !== false);
+            const firstRun = firstRunRef.current;
+            // 首次进入没有浮窗偏好：直接展开并显示设置页，先完成服务连接；已有用户维持原默认收起态。
+            const [collapsed, setCollapsed] = useState(firstRun ? false : initialPrefs.collapsed !== false);
             const [messagesOpen, setMessagesOpen] = useState(false);
-            const [settingsOpen, setSettingsOpen] = useState(false);
+            const [settingsOpen, setSettingsOpen] = useState(firstRun);
             const [position, setPosition] = useState(() => {
                 if (typeof initialPrefs.right === 'number' &&
                     Number.isFinite(initialPrefs.right) &&
