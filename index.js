@@ -230,7 +230,6 @@ export function apply(ctx, config = {}) {
 
   // ---- 委派 / transcript 去重辅助 ----
   const normalizeMessage = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
-  const DEDUPE_RECENT_MS = 5000;
   const DEDUPE_TRANSCRIPT_ROLES = new Set(['agent', 'task', 'assistant', 'tool']);
   const ASSISTANT_CHUNK_MERGE_GAP_MS = 3000;
 
@@ -319,42 +318,6 @@ export function apply(ctx, config = {}) {
       out.push(a);
     }
     return out;
-  };
-
-  /**
-   * 判断一次 delegate_task 是否是对已有任务的重复委派。
-   * 返回命中的 task entry（或 { id }），未命中返回 null。
-   */
-  const findDuplicateDelegation = ({ tasks, mainTaskId, message, standalone, refId, now, recentDelegations, findTask }) => {
-    let duplicate = null;
-    // 指定了 task_id：目标任务仍在进行中且 message 与 task/amendments 完全相同
-    if (refId !== '') {
-      const target = findTask(refId);
-      if (target && (target.status === 'running' || (target.pending || 0) > 0) && taskMatchesMessage(target, message)) duplicate = target;
-    }
-    // 独立任务：已有运行中的独立任务处理完全相同的 message，复用它而不是再开 subagent
-    if (!duplicate && standalone) {
-      duplicate = tasks.find((t) => t.kind === 'standalone'
-        && (t.status === 'running' || (t.pending || 0) > 0)
-        && taskMatchesMessage(t, message)) || null;
-    }
-    // 主任务：当前主任务仍在进行中且 message 与 task/amendments 完全相同
-    if (!duplicate && !standalone) {
-      const current = mainTaskId ? tasks.find((t) => t.id === mainTaskId) : null;
-      if (current && (current.status === 'running' || (current.pending || 0) > 0) && taskMatchesMessage(current, message)) duplicate = current;
-    }
-    // 防抖：最近 5 秒内刚处理过的同一 message（即便任务刚结束、finishedAt 在 5s 内）
-    if (!duplicate) {
-      duplicate = tasks.find((t) => typeof t.finishedAt === 'number'
-        && now - t.finishedAt <= DEDUPE_RECENT_MS
-        && (t.status === 'done' || t.status === 'error')
-        && taskMatchesMessage(t, message)) || null;
-    }
-    if (!duplicate && Array.isArray(recentDelegations)) {
-      const recent = recentDelegations.find((r) => r.message === message && now - r.ts <= DEDUPE_RECENT_MS);
-      if (recent) duplicate = tasks.find((t) => t.id === recent.taskId) || { id: recent.taskId };
-    }
-    return duplicate;
   };
 
   let historyCleaned = false;
@@ -1086,15 +1049,6 @@ export function apply(ctx, config = {}) {
     return { ok: true, task_id: entry.id, delivered: true, via: 'standalone_append' };
   };
 
-  // 最近受理过的委派消息：防抖窗口内同一 message 重复触发直接去重
-  const recentDelegations = [];
-  const recordRecentDelegation = (message, taskId) => {
-    const now = Date.now();
-    recentDelegations.push({ message, taskId, ts: now });
-    while (recentDelegations.length > 0 && now - recentDelegations[0].ts > DEDUPE_RECENT_MS * 4) recentDelegations.shift();
-    if (recentDelegations.length > 64) recentDelegations.splice(0, recentDelegations.length - 64);
-  };
-
   const handleDelegateTask = async (ev) => {
     let args = {};
     try { args = JSON.parse(ev.arguments); } catch { /* 忽略非 JSON */ }
@@ -1102,23 +1056,7 @@ export function apply(ctx, config = {}) {
     const standalone = message.includes('独立执行');
     const refId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
 
-    // ---- 委派去重（放在 inflight / status 变更之前，命中后直接返回） ----
-    if (message !== '') {
-      const duplicate = findDuplicateDelegation({
-        tasks: state.tasks,
-        mainTaskId: state.mainTaskId,
-        message,
-        standalone,
-        refId,
-        now: Date.now(),
-        recentDelegations,
-        findTask,
-      });
-      if (duplicate) {
-        client?.sendToolResult(ev.toolCallId, `重复委派已忽略：相同请求已在任务 [task_id: ${duplicate.id}] 中处理，未重复执行`);
-        return;
-      }
-    }
+    // 重复委派不再静默拦截：每次 delegate_task 都按追加/steer 注入主 agent，确保调用可见。
 
     state.inflight = (state.inflight || 0) + 1;
     state.status = 'running-agent';
@@ -1151,7 +1089,6 @@ export function apply(ctx, config = {}) {
       if (!created) {
         if (!taskMatchesMessage(entry, message)) entry.amendments.push(message);
       }
-      recordRecentDelegation(message, entry.id);
 
       // ===== 主任务：登记本次 delegate_task 的 tool call，插话进主 agent；最终答复在
       // turn-stopping 时通过 tool_result 回给本次（以及同一主任务里所有仍挂起的）tool call。 =====
