@@ -437,16 +437,16 @@ export function apply(ctx, config = {}) {
         if (idx >= 0) outbox.items.splice(idx, 1);
         const entry = state.tasks.find((t) => t.id === item.taskId) || null;
         if (entry) {
-          if (entry.status === 'running' || (entry.pending || 0) > 0
-            || (Array.isArray(entry.pendingToolCalls) && entry.pendingToolCalls.length > 0)) {
-            entry.status = 'done';
-            entry.result = item.text;
-            entry.progress = '';
-            entry.error = null;
-            entry.pending = 0;
-            entry.finishedAt = Date.now();
-          }
+          entry.status = 'done';
+          entry.result = item.text;
+          entry.progress = '';
+          entry.error = null;
+          entry.pending = 0;
+          entry.finishedAt = Date.now();
           if (Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
+          clearReplyFallback(entry.id);
+          entry.replyReminderKey = '';
+          entry.replyReminderCount = 0;
         }
         push({ role: 'agent', text: item.text, ts: Date.now(), taskId: item.taskId });
         flushed += 1;
