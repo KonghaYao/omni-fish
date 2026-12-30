@@ -234,20 +234,10 @@ window.__ModuleLoader__.load({
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
   isolation: isolate;
-  background:
-    radial-gradient(circle at 30% 18%, rgba(255,255,255,1) 0%, rgba(255,255,255,.92) 18%, rgba(255,255,255,0) 46%),
-    radial-gradient(circle at 74% 88%, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 40%),
-    radial-gradient(circle at 50% 50%, #ffffff 0%, #fdfdff 50%, #f4f5fa 72%, #e6e8ef 88%, #d3d6df 100%);
-  box-shadow:
-    inset 0 0 0 1.5px rgba(255,255,255,.95),
-    inset 0 0 0 6px rgba(170,178,196,.16),
-    inset 10px 14px 30px rgba(255,255,255,.9),
-    inset -20px -24px 46px rgba(92,102,130,.38),
-    inset 0 -10px 22px rgba(255,255,255,.7),
-    0 24px 52px rgba(70,80,110,.26),
-    0 3px 12px rgba(70,80,110,.14);
+  /* 球体底色/明暗/高光/反光/银边全部在 canvas 中绘制；CSS 只保留圆形裁切与外圈柔和阴影 */
+  box-shadow: 0 24px 52px rgba(70,80,110,.26), 0 3px 12px rgba(70,80,110,.14);
   animation: ofish-breathe 6s ease-in-out infinite;
-  transition: filter .5s ease, opacity .5s ease, box-shadow .5s ease;
+  transition: filter .5s ease, opacity .5s ease;
 }
 /* Canvas 极光丝带层（内部画面由 JS 绘制） */
 .ofish-orb-canvas {
@@ -256,23 +246,6 @@ window.__ModuleLoader__.load({
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
   pointer-events: none;
-}
-.ofish-orb::before {
-  content: ''; position: absolute; inset: -12%; z-index: 1;
-  border-radius: 50%;
-  -webkit-clip-path: circle(50% at 50% 50%);
-  clip-path: circle(50% at 50% 50%);
-  background: linear-gradient(118deg, rgba(255,255,255,0) 28%, rgba(255,255,255,.62) 44%, rgba(255,255,255,.12) 52%, rgba(255,255,255,0) 64%);
-  filter: blur(10px); mix-blend-mode: normal; opacity: .7;
-  animation: ofish-spin 26s linear infinite;
-}
-.ofish-orb::after {
-  content: ''; position: absolute; left: 12%; top: 7%;
-  width: 46%; height: 30%; border-radius: 50%; z-index: 4;
-  -webkit-clip-path: circle(50% at 50% 50%);
-  clip-path: circle(50% at 50% 50%);
-  background: radial-gradient(ellipse at 40% 34%, rgba(255,255,255,.85), rgba(255,255,255,.12) 60%, rgba(255,255,255,0) 82%);
-  filter: blur(12px); transform: rotate(-16deg); pointer-events: none;
 }
 /* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
 .ofish-orb-blob {
@@ -389,15 +362,9 @@ window.__ModuleLoader__.load({
 /* ---- orb 状态特效 ---- */
 /* idle 未连接：暗淡、慢呼吸 */
 .ofish-orb-wrap[data-state="idle"] .ofish-orb {
-  opacity: .98; filter: saturate(1) brightness(1);
+  opacity: .97;
   animation: ofish-breathe 9s ease-in-out infinite;
-  box-shadow:
-    inset 0 0 0 1.5px rgba(255,255,255,.9),
-    inset 0 0 0 6px rgba(170,178,196,.12),
-    inset 10px 14px 30px rgba(255,255,255,.85),
-    inset -18px -22px 42px rgba(92,102,130,.22),
-    inset 0 -8px 18px rgba(255,255,255,.6),
-    0 16px 38px rgba(70,80,110,.18);
+  box-shadow: 0 16px 38px rgba(70,80,110,.18);
 }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
@@ -444,14 +411,7 @@ window.__ModuleLoader__.load({
 /* speaking 正在说话：最强脉动 + 声波圈 */
 .ofish-orb-wrap[data-state="speaking"] .ofish-orb {
   animation: ofish-speak .72s ease-in-out infinite;
-  filter: saturate(1.22) brightness(1.08);
-  box-shadow:
-    inset 0 0 0 1.5px rgba(255,255,255,.95),
-    inset 10px 14px 30px rgba(255,255,255,.9),
-    inset -16px -20px 38px rgba(120,130,155,.3),
-    inset 0 -6px 14px rgba(255,255,255,.65),
-    0 22px 52px rgba(90,100,130,.28),
-    0 2px 16px rgba(120,130,160,.18);
+  filter: saturate(1.15) brightness(1.04);
 }
 .ofish-orb-wrap[data-state="speaking"] .ofish-orb-ripple {
   border-color: rgba(190,130,255,.62);
@@ -945,10 +905,48 @@ window.__ModuleLoader__.load({
       const amp = palette.amp || 1;
       const wob = Math.sin(t * 1.1) * 0.012 * amp;
       const wob2 = Math.cos(t * 0.9) * 0.009 * amp;
+      const cx = w / 2;
+      const cy = h / 2;
+      const radius = w / 2;
       ctx.clearRect(0, 0, w, h);
+      // ---------- 白色玻璃球体（整球用 canvas 绘制：底色/暗部/高光/反光/银边） ----------
+      const base = ctx.createRadialGradient(cx - 0.16 * w, cy - 0.2 * h, 0.02 * w, cx, cy, radius * 1.02);
+      base.addColorStop(0, '#ffffff');
+      base.addColorStop(0.42, '#fdfdff');
+      base.addColorStop(0.7, '#f4f5fa');
+      base.addColorStop(0.88, '#e5e8f0');
+      base.addColorStop(1, '#cfd3de');
+      ctx.fillStyle = base;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
       ctx.save();
       ctx.beginPath();
-      ctx.arc(w / 2, h / 2, w / 2, 0, Math.PI * 2);
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.clip();
+      const shade = ctx.createLinearGradient(0.18 * w, 0.08 * h, 0.92 * w, 1.0 * h);
+      shade.addColorStop(0, 'rgba(255,255,255,0)');
+      shade.addColorStop(0.55, 'rgba(130,142,170,0)');
+      shade.addColorStop(0.82, 'rgba(110,122,150,.16)');
+      shade.addColorStop(1, 'rgba(88,100,130,.34)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(0, 0, w, h);
+      const highlight = ctx.createRadialGradient(0.34 * w, 0.2 * h, 0.01 * w, 0.36 * w, 0.22 * h, 0.5 * w);
+      highlight.addColorStop(0, 'rgba(255,255,255,.98)');
+      highlight.addColorStop(0.45, 'rgba(255,255,255,.55)');
+      highlight.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = highlight;
+      ctx.fillRect(0, 0, w, h);
+      const reflection = ctx.createRadialGradient(0.62 * w, 0.9 * h, 0.01 * w, 0.62 * w, 0.9 * h, 0.34 * w);
+      reflection.addColorStop(0, 'rgba(255,255,255,.62)');
+      reflection.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = reflection;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      // ---------- 极光丝带（球内圆形裁切） ----------
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.clip();
       // 下方 黄→橙 丝带
       const yb = 0.585 + wob2;
@@ -979,16 +977,16 @@ window.__ModuleLoader__.load({
       ctx.fillStyle = orbLinear(ctx, 0.06 * w, 0.99 * w, palette.upper);
       ctx.beginPath();
       ctx.moveTo(0.08 * w, (0.44 + wob) * h);
-      ctx.bezierCurveTo(0.25 * w, (0.19 + wob) * h, 0.60 * w, (0.19 + wob) * h, 0.90 * w, (0.40 + wob) * h);
-      ctx.bezierCurveTo(0.62 * w, (0.53 + wob) * h, 0.32 * w, (0.56 + wob) * h, 0.08 * w, (0.44 + wob) * h);
+      ctx.bezierCurveTo(0.25 * w, (0.17 + wob) * h, 0.60 * w, (0.17 + wob) * h, 0.92 * w, (0.40 + wob) * h);
+      ctx.bezierCurveTo(0.62 * w, (0.54 + wob) * h, 0.32 * w, (0.575 + wob) * h, 0.08 * w, (0.44 + wob) * h);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
       // 中间白色高光带
       ctx.save();
       ctx.filter = 'blur(' + (w * 0.004) + 'px)';
-      ctx.strokeStyle = 'rgba(255,255,255,.92)';
-      ctx.lineWidth = w * 0.03;
+      ctx.strokeStyle = 'rgba(255,255,255,.94)';
+      ctx.lineWidth = w * 0.034;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(0.07 * w, (0.49 + wob) * h);
@@ -1003,6 +1001,29 @@ window.__ModuleLoader__.load({
       ctx.ellipse(0.80 * w, (0.445 + wob) * h, 0.06 * w, 0.022 * w, -0.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+      // 玻璃反光叠加（不完全盖住丝带）
+      ctx.save();
+      const sheen = ctx.createRadialGradient(0.3 * w, 0.18 * h, 0.01 * w, 0.32 * w, 0.2 * h, 0.42 * w);
+      sheen.addColorStop(0, 'rgba(255,255,255,.72)');
+      sheen.addColorStop(0.5, 'rgba(255,255,255,.18)');
+      sheen.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      ctx.restore();
+      // ---------- 银灰边缘 ----------
+      ctx.save();
+      const rimWidth = Math.max(1.2, w * 0.012);
+      const rim = ctx.createLinearGradient(0.12 * w, 0.08 * h, 0.88 * w, 0.95 * h);
+      rim.addColorStop(0, 'rgba(255,255,255,.95)');
+      rim.addColorStop(0.4, 'rgba(205,212,226,.7)');
+      rim.addColorStop(0.75, 'rgba(150,160,182,.55)');
+      rim.addColorStop(1, 'rgba(110,122,150,.6)');
+      ctx.strokeStyle = rim;
+      ctx.lineWidth = rimWidth;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius - rimWidth * 0.5, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.restore();
     }
 
