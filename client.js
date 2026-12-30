@@ -239,12 +239,13 @@ window.__ModuleLoader__.load({
     radial-gradient(circle at 74% 88%, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 40%),
     radial-gradient(circle at 50% 50%, #ffffff 0%, #fdfdff 50%, #f4f5fa 72%, #e6e8ef 88%, #d3d6df 100%);
   box-shadow:
-    inset 0 0 0 1.5px rgba(255,255,255,.92),
-    inset 10px 14px 30px rgba(255,255,255,.85),
-    inset -16px -20px 38px rgba(120,130,155,.30),
-    inset 0 -6px 14px rgba(255,255,255,.65),
-    0 18px 44px rgba(90,100,130,.22),
-    0 2px 12px rgba(90,100,130,.12);
+    inset 0 0 0 1.5px rgba(255,255,255,.95),
+    inset 0 0 0 6px rgba(170,178,196,.16),
+    inset 10px 14px 30px rgba(255,255,255,.9),
+    inset -20px -24px 46px rgba(92,102,130,.38),
+    inset 0 -10px 22px rgba(255,255,255,.7),
+    0 24px 52px rgba(70,80,110,.26),
+    0 3px 12px rgba(70,80,110,.14);
   animation: ofish-breathe 6s ease-in-out infinite;
   transition: filter .5s ease, opacity .5s ease, box-shadow .5s ease;
 }
@@ -266,14 +267,12 @@ window.__ModuleLoader__.load({
   animation: ofish-spin 26s linear infinite;
 }
 .ofish-orb::after {
-  content: ''; position: absolute; left: 9%; top: 6%;
-  width: 64%; height: 46%; border-radius: 50%; z-index: 4;
+  content: ''; position: absolute; left: 12%; top: 7%;
+  width: 46%; height: 30%; border-radius: 50%; z-index: 4;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  background:
-    radial-gradient(ellipse at 36% 30%, rgba(255,255,255,.85), rgba(255,255,255,.15) 58%, rgba(255,255,255,0) 80%),
-    radial-gradient(ellipse at 62% 92%, rgba(255,255,255,.6), rgba(255,255,255,0) 70%);
-  filter: blur(14px); transform: rotate(-14deg); pointer-events: none;
+  background: radial-gradient(ellipse at 40% 34%, rgba(255,255,255,.85), rgba(255,255,255,.12) 60%, rgba(255,255,255,0) 82%);
+  filter: blur(12px); transform: rotate(-16deg); pointer-events: none;
 }
 /* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
 .ofish-orb-blob {
@@ -393,11 +392,12 @@ window.__ModuleLoader__.load({
   opacity: .98; filter: saturate(1) brightness(1);
   animation: ofish-breathe 9s ease-in-out infinite;
   box-shadow:
-    inset 0 0 0 1.5px rgba(255,255,255,.75),
-    inset 10px 14px 30px rgba(255,255,255,.55),
-    inset -16px -20px 38px rgba(120,130,155,.16),
-    inset 0 -6px 14px rgba(255,255,255,.5),
-    0 10px 28px rgba(90,100,130,.14);
+    inset 0 0 0 1.5px rgba(255,255,255,.9),
+    inset 0 0 0 6px rgba(170,178,196,.12),
+    inset 10px 14px 30px rgba(255,255,255,.85),
+    inset -18px -22px 42px rgba(92,102,130,.22),
+    inset 0 -8px 18px rgba(255,255,255,.6),
+    0 16px 38px rgba(70,80,110,.18);
 }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
@@ -891,9 +891,9 @@ window.__ModuleLoader__.load({
     const ORB_PALETTES = {
       idle: {
         speed: 0.55, amp: 1,
-        upper: ['#ff1787', '#ff2fbb', '#a03cff', '#2f55ff', '#12a8ff', '#4fe8ff'],
+        upper: ['#ff0080', '#ff1fae', '#8a1cff', '#1e45ff', '#00a6ff', '#4fe6ff'],
         lower: ['#ffe46f', '#ffb23f', '#ff8a2f'],
-        streak: ['#3f5cff', '#1fc4ff'],
+        streak: ['#2f45ff', '#00b4ff'],
       },
       listening: {
         speed: 1.15, amp: 1.15,
@@ -953,7 +953,7 @@ window.__ModuleLoader__.load({
       // 下方 黄→橙 丝带
       const yb = 0.585 + wob2;
       ctx.save();
-      ctx.filter = 'blur(' + (w * 0.010) + 'px)';
+      ctx.filter = 'blur(' + (w * 0.008) + 'px)';
       ctx.fillStyle = orbLinear(ctx, 0.10 * w, 0.92 * w, palette.lower);
       ctx.beginPath();
       ctx.moveTo(0.12 * w, yb * h);
@@ -964,7 +964,7 @@ window.__ModuleLoader__.load({
       ctx.restore();
       // 右侧 蓝/青 副带
       ctx.save();
-      ctx.filter = 'blur(' + (w * 0.011) + 'px)';
+      ctx.filter = 'blur(' + (w * 0.009) + 'px)';
       ctx.fillStyle = orbLinear(ctx, 0.36 * w, 0.97 * w, palette.streak);
       ctx.beginPath();
       ctx.moveTo(0.34 * w, (0.455 + wob) * h);
@@ -975,7 +975,7 @@ window.__ModuleLoader__.load({
       ctx.restore();
       // 上方 洋红→粉→紫→蓝→青 透镜形主带
       ctx.save();
-      ctx.filter = 'blur(' + (w * 0.008) + 'px)';
+      ctx.filter = 'blur(' + (w * 0.006) + 'px)';
       ctx.fillStyle = orbLinear(ctx, 0.06 * w, 0.99 * w, palette.upper);
       ctx.beginPath();
       ctx.moveTo(0.08 * w, (0.44 + wob) * h);
