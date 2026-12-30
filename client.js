@@ -104,6 +104,9 @@ window.__ModuleLoader__.load({
 @keyframes ofish-blob-a { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(16%, 12%) scale(1.12); } }
 @keyframes ofish-blob-b { 0%,100% { transform: translate(0,0) scale(1.05); } 50% { transform: translate(-14%, 14%) scale(.92); } }
 @keyframes ofish-blob-c { 0%,100% { transform: translate(0,0) scale(.96); } 50% { transform: translate(10%, -12%) scale(1.14); } }
+@keyframes ofish-ribbon-a { 0%,100% { transform: translateX(-4%) scaleX(1) scaleY(1); } 50% { transform: translateX(5%) scaleX(1.05) scaleY(1.08); } }
+@keyframes ofish-ribbon-b { 0%,100% { transform: translateX(4%) scaleX(1) scaleY(1); } 50% { transform: translateX(-5%) scaleX(1.04) scaleY(.94); } }
+@keyframes ofish-ribbon-c { 0%,100% { transform: translateX(-3%) scale(1); } 50% { transform: translateX(4%) scale(1.06); } }
 @keyframes ofish-glow-think { 0%,100% { opacity: .82; transform: scale(.98); } 50% { opacity: 1; transform: scale(1.1); } }
 @keyframes ofish-glow-speak { 0%,100% { opacity: .85; transform: scale(1); } 50% { opacity: 1; transform: scale(1.14); } }
 
@@ -195,11 +198,15 @@ window.__ModuleLoader__.load({
   animation: ofish-float 7s ease-in-out infinite;
   transition: filter .5s ease;
 }
+.ofish-orb-wrap.is-clickable { cursor: pointer; transition: filter .25s ease; user-select: none; }
+.ofish-orb-wrap.is-clickable:hover { filter: drop-shadow(0 10px 26px rgba(111,91,255,.26)) brightness(1.03); }
+.ofish-orb-wrap.is-clickable:active { filter: brightness(.97); }
+.ofish-orb-wrap:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 6px; border-radius: 50%; }
 .ofish-orb-glow {
   position: absolute; inset: -20%; border-radius: 50%;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  background: radial-gradient(circle, rgba(124,104,255,.40) 0%, rgba(91,143,255,.20) 44%, rgba(91,143,255,0) 72%);
+  background: radial-gradient(circle, rgba(150,158,190,.36) 0%, rgba(150,158,190,.16) 44%, rgba(150,158,190,0) 72%);
   filter: blur(18px); pointer-events: none; z-index: 0;
   opacity: .8; transition: opacity .4s ease, filter .4s ease;
   animation: ofish-glow-breathe 6.5s ease-in-out infinite;
@@ -208,7 +215,7 @@ window.__ModuleLoader__.load({
   position: absolute; inset: -10px; border-radius: 50%;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  border: 1px solid rgba(139,123,255,.22);
+  border: 1px solid rgba(160,168,190,.42);
   filter: blur(1px); opacity: .7;
   pointer-events: none; z-index: 3;
   transition: border-color .4s ease, box-shadow .4s ease, opacity .4s ease;
@@ -228,16 +235,16 @@ window.__ModuleLoader__.load({
   clip-path: circle(50% at 50% 50%);
   isolation: isolate;
   background:
-    radial-gradient(circle at 30% 24%, rgba(255,255,255,.86) 0%, rgba(255,255,255,.24) 24%, rgba(255,255,255,0) 52%),
-    radial-gradient(circle at 76% 20%, rgba(255,170,230,.55) 0%, rgba(255,170,230,0) 55%),
-    radial-gradient(circle at 20% 78%, rgba(98,190,255,.62) 0%, rgba(98,190,255,0) 60%),
-    radial-gradient(circle at 80% 82%, rgba(165,115,246,.72) 0%, rgba(165,115,246,0) 62%),
-    conic-gradient(from 210deg at 50% 50%, #d6c7ff, #93a9ff, #b9e7ff, #ffbde8, #a48cff, #7d8cff, #d6c7ff);
+    radial-gradient(circle at 30% 18%, rgba(255,255,255,1) 0%, rgba(255,255,255,.92) 18%, rgba(255,255,255,0) 46%),
+    radial-gradient(circle at 74% 88%, rgba(255,255,255,.95) 0%, rgba(255,255,255,0) 40%),
+    radial-gradient(circle at 50% 50%, #ffffff 0%, #fdfdff 50%, #f4f5fa 72%, #e6e8ef 88%, #d3d6df 100%);
   box-shadow:
-    inset -14px -18px 40px rgba(63,49,160,.26),
-    inset 12px 14px 34px rgba(255,255,255,.36),
-    0 18px 44px rgba(111,91,255,.30),
-    0 2px 12px rgba(111,91,255,.18);
+    inset 0 0 0 1.5px rgba(255,255,255,.92),
+    inset 10px 14px 30px rgba(255,255,255,.85),
+    inset -16px -20px 38px rgba(120,130,155,.30),
+    inset 0 -6px 14px rgba(255,255,255,.65),
+    0 18px 44px rgba(90,100,130,.22),
+    0 2px 12px rgba(90,100,130,.12);
   animation: ofish-breathe 6s ease-in-out infinite;
   transition: filter .5s ease, opacity .5s ease, box-shadow .5s ease;
 }
@@ -246,56 +253,56 @@ window.__ModuleLoader__.load({
   border-radius: 50%;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  background: conic-gradient(from 210deg at 50% 50%,
-    rgba(255,255,255,0) 0deg,
-    rgba(255,255,255,.24) 70deg,
-    rgba(173,190,255,.12) 150deg,
-    rgba(255,255,255,0) 250deg,
-    rgba(255,255,255,.18) 330deg,
-    rgba(255,255,255,0) 360deg);
-  filter: blur(18px); mix-blend-mode: screen;
+  background: linear-gradient(118deg, rgba(255,255,255,0) 28%, rgba(255,255,255,.62) 44%, rgba(255,255,255,.12) 52%, rgba(255,255,255,0) 64%);
+  filter: blur(10px); mix-blend-mode: normal; opacity: .7;
   animation: ofish-spin 26s linear infinite;
 }
 .ofish-orb::after {
-  content: ''; position: absolute; left: 14%; top: 11%;
-  width: 50%; height: 38%; border-radius: 50%; z-index: 4;
+  content: ''; position: absolute; left: 9%; top: 6%;
+  width: 64%; height: 46%; border-radius: 50%; z-index: 4;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  background: radial-gradient(ellipse at 35% 35%, rgba(255,255,255,.62), rgba(255,255,255,.10) 58%, rgba(255,255,255,0) 74%);
-  filter: blur(12px); transform: rotate(-18deg); pointer-events: none;
+  background:
+    radial-gradient(ellipse at 36% 32%, rgba(255,255,255,.98), rgba(255,255,255,.20) 58%, rgba(255,255,255,0) 78%),
+    radial-gradient(ellipse at 62% 92%, rgba(255,255,255,.7), rgba(255,255,255,0) 70%);
+  filter: blur(9px); transform: rotate(-14deg); pointer-events: none;
 }
-/* 内侧流动光团（Siri 风格） */
+/* 内部彩色极光/丝带（参考白玻璃 Siri 球）：横幅椭圆渐变带，状态变量控制配色与速度 */
 .ofish-orb-blob {
   position: absolute; border-radius: 50%; pointer-events: none; z-index: 2;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  filter: blur(14px); mix-blend-mode: screen; opacity: .85;
-  will-change: transform;
+  filter: blur(11px); mix-blend-mode: multiply;
+  opacity: var(--aurora-opacity, .9);
+  will-change: transform; rotate: var(--ribbon-rotate, 0deg);
+  transition: opacity .5s ease;
 }
 .ofish-orb-blob.is-1 {
-  width: 68%; height: 68%; left: -12%; top: -8%;
-  background: radial-gradient(circle at 40% 40%, rgba(255,170,236,.95) 0%, rgba(255,150,230,0) 68%);
-  animation: ofish-blob-a 9s ease-in-out infinite;
+  width: 128%; height: 32%; left: -14%; top: 24%; --ribbon-rotate: -9deg;
+  background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 26%, var(--aur-c,#a15cff) 52%, var(--aur-d,#58c8ff) 78%, var(--aur-a,#ff4aa5));
+  animation: ofish-ribbon-a 9s ease-in-out infinite;
 }
 .ofish-orb-blob.is-2 {
-  width: 62%; height: 62%; right: -10%; top: 18%;
-  background: radial-gradient(circle at 50% 50%, rgba(120,225,255,.9) 0%, rgba(120,225,255,0) 68%);
-  animation: ofish-blob-b 11s ease-in-out infinite;
+  width: 88%; height: 24%; right: -16%; top: 49%; --ribbon-rotate: 5deg;
+  background: linear-gradient(90deg, var(--aur-e,#4a8bff), var(--aur-d,#58c8ff) 46%, var(--aur-c,#a15cff));
+  animation: ofish-ribbon-b 11s ease-in-out infinite;
 }
 .ofish-orb-blob.is-3 {
-  width: 64%; height: 64%; left: 18%; bottom: -14%;
-  background: radial-gradient(circle at 50% 50%, rgba(140,120,255,.95) 0%, rgba(140,120,255,0) 70%);
-  animation: ofish-blob-c 12s ease-in-out infinite;
+  width: 66%; height: 19%; left: 2%; top: 52%; --ribbon-rotate: -4deg;
+  background: linear-gradient(90deg, var(--aur-f,#ffb84d), var(--aur-g,#ffe28a) 52%, var(--aur-f,#ffb84d));
+  animation: ofish-ribbon-c 12s ease-in-out infinite;
+}
+.ofish-orb-blob.is-4 {
+  width: 48%; height: 15%; left: 8%; top: 22%; --ribbon-rotate: 8deg;
+  background: linear-gradient(90deg, var(--aur-a,#ff4aa5), var(--aur-b,#ff7ad1) 55%, var(--aur-c,#a15cff));
+  animation: ofish-ribbon-b 10s ease-in-out infinite reverse;
 }
 .ofish-orb-wave {
   position: absolute; inset: -6%; border-radius: 50%; z-index: 0;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  background:
-    radial-gradient(ellipse at 28% 70%, rgba(255,255,255,.36) 0%, rgba(255,255,255,0) 46%),
-    radial-gradient(ellipse at 74% 60%, rgba(125,108,255,.42) 0%, rgba(125,108,255,0) 50%),
-    radial-gradient(ellipse at 50% 86%, rgba(86,120,255,.28) 0%, rgba(86,120,255,0) 55%);
-  filter: blur(16px); mix-blend-mode: soft-light;
+  background: linear-gradient(125deg, rgba(255,255,255,0) 32%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 68%);
+  filter: blur(14px); mix-blend-mode: normal; opacity: .6;
   animation: ofish-spin 36s linear infinite reverse;
 }
 
@@ -304,8 +311,8 @@ window.__ModuleLoader__.load({
   position: absolute; inset: -16%; border-radius: 50%; pointer-events: none;
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
-  z-index: 3; mix-blend-mode: screen;
-  filter: blur(16px);
+  z-index: 3; mix-blend-mode: multiply;
+  filter: blur(18px);
   opacity: var(--mist-opacity, .5);
   transition: opacity .5s ease;
   will-change: transform, opacity;
@@ -345,29 +352,44 @@ window.__ModuleLoader__.load({
 .ofish-orb-wrap[data-state="idle"] {
   --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
   --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
+  --aur-a: #c9cde8; --aur-b: #dbd0ec; --aur-c: #b9c2e2; --aur-d: #bfd8e8; --aur-e: #c5cdf0; --aur-f: #e6d9c2; --aur-g: #efe7cd;
+  --aurora-opacity: .5;
 }
 .ofish-orb-wrap[data-state="listening"] {
   --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
   --mist-c1: rgba(120,230,255,.58); --mist-c2: rgba(80,190,255,.48); --mist-c3: rgba(130,245,215,.46);
+  --aur-a: #3fc9ff; --aur-b: #63b6ff; --aur-c: #6e8dff; --aur-d: #6ff0e0; --aur-e: #4f7dff; --aur-f: #7fe0ff; --aur-g: #c2f4ff;
+  --aurora-opacity: .92;
 }
 .ofish-orb-wrap[data-state="speaking"] {
   --mist-a: 4s; --mist-b: 4.6s; --mist-c: 5.2s; --mist-opacity: .85;
   --mist-c1: rgba(255,150,210,.68); --mist-c2: rgba(255,185,135,.55); --mist-c3: rgba(220,130,255,.55);
+  --aur-a: #ff3d9a; --aur-b: #ff7cc8; --aur-c: #ff8f5a; --aur-d: #ffd35a; --aur-e: #ff6b4a; --aur-f: #ffb84d; --aur-g: #ffe88a;
+  --aurora-opacity: 1;
 }
 .ofish-orb-wrap[data-state="thinking"] {
   --mist-a: 6s; --mist-b: 7s; --mist-c: 8s; --mist-opacity: .72;
   --mist-c1: rgba(200,150,255,.6); --mist-c2: rgba(150,120,255,.55); --mist-c3: rgba(190,160,255,.5);
+  --aur-a: #b26bff; --aur-b: #e070ff; --aur-c: #7c6cff; --aur-d: #6bc8ff; --aur-e: #4f8bff; --aur-f: #d29bff; --aur-g: #f0c6ff;
+  --aurora-opacity: .95;
 }
 .ofish-orb-wrap[data-state="connecting"], .ofish-orb-wrap[data-state="queue"] {
   --mist-a: 15s; --mist-b: 18s; --mist-c: 20s; --mist-opacity: .5;
+  --aur-a: #d3bfff; --aur-b: #e2cfff; --aur-c: #b7b7ff; --aur-d: #cfd9ff; --aur-e: #c2ccff; --aur-f: #e8d9e8; --aur-g: #f2e9f2;
+  --aurora-opacity: .75;
 }
 
 /* ---- orb 状态特效 ---- */
 /* idle 未连接：暗淡、慢呼吸 */
 .ofish-orb-wrap[data-state="idle"] .ofish-orb {
-  opacity: .72; filter: saturate(.55) brightness(.92);
+  opacity: .78; filter: saturate(.55) brightness(.96);
   animation: ofish-breathe 9s ease-in-out infinite;
-  box-shadow: inset -14px -18px 40px rgba(63,49,160,.18), inset 12px 14px 34px rgba(255,255,255,.22), 0 10px 28px rgba(111,91,255,.14);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(255,255,255,.75),
+    inset 10px 14px 30px rgba(255,255,255,.55),
+    inset -16px -20px 38px rgba(120,130,155,.16),
+    inset 0 -6px 14px rgba(255,255,255,.5),
+    0 10px 28px rgba(90,100,130,.14);
 }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
@@ -416,10 +438,12 @@ window.__ModuleLoader__.load({
   animation: ofish-speak .72s ease-in-out infinite;
   filter: saturate(1.22) brightness(1.08);
   box-shadow:
-    inset -14px -18px 40px rgba(63,49,160,.26),
-    inset 12px 14px 34px rgba(255,255,255,.40),
-    0 22px 52px rgba(111,91,255,.38),
-    0 2px 16px rgba(111,91,255,.26);
+    inset 0 0 0 1.5px rgba(255,255,255,.95),
+    inset 10px 14px 30px rgba(255,255,255,.9),
+    inset -16px -20px 38px rgba(120,130,155,.3),
+    inset 0 -6px 14px rgba(255,255,255,.65),
+    0 22px 52px rgba(90,100,130,.28),
+    0 2px 16px rgba(120,130,160,.18);
 }
 .ofish-orb-wrap[data-state="speaking"] .ofish-orb-ripple {
   border-color: rgba(190,130,255,.62);
@@ -434,6 +458,17 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-wrap[data-state="speaking"] .ofish-orb::before { animation: ofish-spin 6s linear infinite; }
 .ofish-orb-wrap[data-state="speaking"] .ofish-orb-wave { animation: ofish-spin 8s linear infinite reverse; }
+
+/* 极光丝带状态速度：listening 中速、speaking 最快、thinking 较快 */
+.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-1 { animation-duration: 7s; }
+.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-2 { animation-duration: 8s; }
+.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-3 { animation-duration: 9s; }
+.ofish-orb-wrap[data-state="listening"] .ofish-orb-blob.is-4 { animation-duration: 6s; }
+.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-1 { animation-duration: 3.6s; }
+.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-2 { animation-duration: 4.2s; }
+.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-3 { animation-duration: 4.8s; }
+.ofish-orb-wrap[data-state="speaking"] .ofish-orb-blob.is-4 { animation-duration: 3.3s; }
+.ofish-orb-wrap[data-state="thinking"] .ofish-orb-blob.is-4 { animation-duration: 4s; }
 
 .ofish-status {
   display: inline-flex; align-items: center; gap: 7px;
@@ -992,6 +1027,12 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 未连接时点击 orb 即可开始通话（连接中/已连接时 no-op，避免重复 start）
+      const onOrbClick = () => {
+        if (status.connected || starting) return;
+        onMainClick();
+      };
+
       // ---- 音频播放（MiniCPM-o spoken 音频：24kHz PCM16） ----
       const playPcm16 = (bytes) => {
         if (!bytes || bytes.byteLength === 0) return;
@@ -1441,15 +1482,31 @@ window.__ModuleLoader__.load({
                 ? 'connecting'
                 : 'listening';
       const orbArea = h('div', { className: 'ofish-orb-area' },
-        h('div', { className: 'ofish-orb-wrap' + (connected ? ' is-live' : ''), 'data-state': orbState },
+        h('div', {
+          className: 'ofish-orb-wrap' + (connected ? ' is-live' : '') + (!connected && !starting ? ' is-clickable' : ''),
+          'data-state': orbState,
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': connected ? '通话中' : '开始通话',
+          'aria-disabled': (connected || starting) ? 'true' : undefined,
+          title: connected ? '通话已连接' : '点击 orb 开始通话',
+          onClick: onOrbClick,
+          onKeyDown: (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+              e.preventDefault();
+              onOrbClick();
+            }
+          },
+        },
           h('div', { className: 'ofish-orb-glow', style: { borderRadius: '50%' } }),
-          h('div', { className: 'ofish-orb-ring', style: { clipPath: 'circle(closest-side at 50% 50%)' } }),
+          h('div', { className: 'ofish-orb-ring', style: { clipPath: 'circle(50% at 50% 50%)' } }),
           h('div', { className: 'ofish-orb-ripple' }),
           h('div', { className: 'ofish-orb-ripple is-second' }),
           h('div', { className: 'ofish-orb', style: { clipPath: 'circle(50% at 50% 50%)', WebkitClipPath: 'circle(50% at 50% 50%)', borderRadius: '50%' } },
             h('div', { className: 'ofish-orb-blob is-1' }),
             h('div', { className: 'ofish-orb-blob is-2' }),
             h('div', { className: 'ofish-orb-blob is-3' }),
+            h('div', { className: 'ofish-orb-blob is-4' }),
             h('div', { className: 'ofish-orb-mist is-1' }),
             h('div', { className: 'ofish-orb-mist is-2' }),
             h('div', { className: 'ofish-orb-mist is-3' }),
