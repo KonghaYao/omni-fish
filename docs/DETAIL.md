@@ -7,6 +7,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 - 右侧面板：**对话**（orb 状态 + 最新一条 omni 回复）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
 - 摄像头预览：开启摄像头时，面板左下角显示镜像预览小窗（4:3，PREVIEW）；在「对话」tab 中根据底部通话栏高度自动上移避让，不遮挡通话按钮。
+- 屏幕共享（录屏）：标准 `navigator.mediaDevices.getDisplayMedia()`（仅用户点击时触发）捕获桌面；左下角显示不镜像屏幕预览（`屏幕共享` 标签）；每 1s 用 canvas 截 JPEG 经 WebSocket `{type:'video'}` 发送（优先于摄像头帧）。未连接时开启会自动把 `video` 置为 true（视频/omni 模式会话），不强制开摄像头；已连接的音频模式会提示「屏幕共享需要视频模式」；屏幕优先于摄像头，关闭屏幕共享后若摄像头开关仍开则自动恢复摄像头。用户点浏览器「停止共享」/断开连接/卸载时自动清理流与定时器。
 - `delegate_task` 任务派发：
   - 主任务（默认）：把需求插话进 DSH 主 agent 当前会话，可增量追加/修改。
   - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
@@ -23,6 +24,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 1. 本插件作为 DSH bundle 安装并启用后，在会话右侧栏的 `+` / guide 菜单打开 **omni-fish**。
 2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。
 3. 点击「开始视频通话」即可开始实时对话。摄像头在桌面 Electron 壳中通常不可用，需用「在浏览器中打开」。
+4. 需要把桌面共享给 omni 时，打开通话栏的「屏幕共享」开关（Chrome/安全上下文下可用）；已连接的音频模式需先结束、以视频模式重新开始。
 
 ## 配置（cordis.patch.yml）
 

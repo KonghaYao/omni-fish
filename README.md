@@ -8,6 +8,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 
 - **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
 - **摄像头预览**：开启摄像头时，面板左下角显示镜像预览小窗（4:3，PREVIEW）；在「对话」tab 会按底部通话栏高度自动上移避让，不遮挡开始/结束通话等按钮。
+- **屏幕共享（录屏）**：通话栏的「屏幕共享」开关通过标准浏览器 `navigator.mediaDevices.getDisplayMedia()` 捕获用户桌面/窗口（浏览器会弹选择器），左下角显示不镜像的屏幕预览小窗，并以 1fps JPEG 通过现有视频帧通道发给 omni。未连接时开启会自动切到视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示先结束通话再以视频模式开始；屏幕画面优先于摄像头。需要使用 Chrome 打开 Web GUI（安全上下文），桌面 App 的 Electron 权限层通常拒绝媒体采集；断开/停止共享/浏览器选择器里点「停止共享」都会自动清理。
 - **主任务 / 独立任务两种委派**
   - 默认（主任务）：`delegate_task` 把需求「插话」进 DSH 主 agent 当前会话执行，可随时增量追加要求。
   - 独立任务：在 `message` 里写明「**独立执行**」，会调起主 agent 的一个 **subagent** 独立运行；可同时开多个。
@@ -17,6 +18,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
+  - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
 - **纯 JS，无原生依赖**：只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
 
@@ -27,6 +29,7 @@ flowchart LR
   subgraph Browser["浏览器右侧面板 (client.js)"]
     Mic["麦克风 PCM16 16k"] --> AudioWS
     Cam["摄像头 1fps JPEG"] --> AudioWS
+    Screen["屏幕共享 getDisplayMedia 1fps JPEG"] --> AudioWS
     AudioWS["WebSocket /api/omni-fish/v4/audio"] --> Play["WebAudio 播放 24kHz"]
   end
 
@@ -99,6 +102,7 @@ flowchart LR
 - **声音**：`refAudioLang`（中文 / English，内置音色）；「高级 · 私有化部署」折叠区（默认收起）里是 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16，音色克隆）——**需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点会忽略它**；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
 - **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
+  - 屏幕共享同样需要 Chrome 站点权限（首次点击「屏幕共享」时浏览器会让你选择共享的屏幕/窗口）；Electron 桌面壳通常只放行麦克风。
 - 桌面 App（Electron 壳）通常仅允许麦克风；摄像头可通过「在浏览器中打开（启用摄像头）」在浏览器 Web GUI 中启用。
 
 ### 本地持久化文件（都在插件目录，已加入 `.gitignore`）

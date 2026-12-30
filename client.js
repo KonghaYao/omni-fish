@@ -31,9 +31,9 @@ window.__ModuleLoader__.load({
       labelSecondary: 'var(--dsw-alias-label-secondary,#6b7280)',
       borderL1: 'var(--dsw-alias-border-l1,rgba(31,35,41,.12))',
       borderL2: 'var(--dsw-alias-border-l2,rgba(31,35,41,.2))',
-      brand: 'var(--dsw-alias-brand-primary,#6f5bff)',
+      brand: 'var(--ofish-accent,#2563eb)',
       error: 'var(--dsw-alias-state-error-primary,#d23f3f)',
-      gradient: 'linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff)',
+      gradient: 'linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8)',
     };
 
     const ROLE_LABELS = {
@@ -62,9 +62,10 @@ window.__ModuleLoader__.load({
     const CSS = `
 .ofish-root, .ofish-root * { box-sizing: border-box; }
 .ofish-root {
+  --ofish-accent: #2563eb;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  background: radial-gradient(120% 46% at 50% 0%, rgba(111,91,255,.09) 0%, rgba(111,91,255,0) 70%), var(--dsw-alias-bg-base,#fff);
+  background: radial-gradient(120% 46% at 50% 0%, rgba(37,99,235,.09) 0%, rgba(37,99,235,0) 70%), var(--dsw-alias-bg-base,#fff);
   color: var(--dsw-alias-label-primary,#1f2329);
   font-size: 13px;
 }
@@ -80,21 +81,26 @@ window.__ModuleLoader__.load({
   box-shadow: 0 4px 14px rgba(31,35,41,.22);
 }
 .ofish-cam-preview.is-raised { bottom: 150px; }
+.ofish-cam-preview.is-screen { aspect-ratio: 16 / 9; width: 168px; }
 .ofish-cam-video {
   display: block; width: 100%; height: 100%; object-fit: cover;
   transform: scaleX(-1); background: #000;
+}
+.ofish-screen-video {
+  display: block; width: 100%; height: 100%; object-fit: contain;
+  transform: none; background: #000;
 }
 .ofish-cam-label {
   position: absolute; left: 6px; top: 5px; padding: 1px 5px; border-radius: 5px;
   font-size: 9px; font-weight: 700; letter-spacing: .4px; line-height: 1.5;
   color: #fff; background: rgba(0,0,0,.42);
 }
-.ofish-root button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 2px; }
-.ofish-scroll { scrollbar-width: thin; scrollbar-color: rgba(111,91,255,.25) transparent; }
+.ofish-root button:focus-visible { outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 2px; }
+.ofish-scroll { scrollbar-width: thin; scrollbar-color: rgba(37,99,235,.25) transparent; }
 .ofish-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 .ofish-scroll::-webkit-scrollbar-track { background: transparent; }
-.ofish-scroll::-webkit-scrollbar-thumb { background: rgba(111,91,255,.22); border-radius: 999px; }
-.ofish-scroll::-webkit-scrollbar-thumb:hover { background: rgba(111,91,255,.36); }
+.ofish-scroll::-webkit-scrollbar-thumb { background: rgba(37,99,235,.22); border-radius: 999px; }
+.ofish-scroll::-webkit-scrollbar-thumb:hover { background: rgba(37,99,235,.36); }
 
 @keyframes ofish-breathe { 0%,100% { transform: scale(1); opacity: .96; } 50% { transform: scale(1.045); opacity: 1; } }
 @keyframes ofish-glow-breathe { 0%,100% { opacity: .66; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.06); } }
@@ -123,14 +129,6 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base,#fff);
 }
 .ofish-header-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ofish-icon-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; padding: 0; border: none; border-radius: 10px;
-  background: transparent; color: var(--dsw-alias-label-primary,#1f2329);
-  cursor: pointer; flex-shrink: 0;
-  transition: background .15s ease, color .15s ease;
-}
-.ofish-icon-btn:hover { background: rgba(111,91,255,.09); color: var(--dsw-alias-brand-primary,#6f5bff); }
 .ofish-title-wrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .ofish-title {
   font-size: 15px; font-weight: 680; letter-spacing: -.1px; line-height: 1.25;
@@ -146,11 +144,11 @@ window.__ModuleLoader__.load({
 .ofish-badge {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 7px; border-radius: 999px;
-  background: rgba(111,91,255,.08);
+  background: rgba(37,99,235,.08);
   color: var(--dsw-alias-label-secondary,#6b7280);
   font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap;
 }
-.ofish-badge-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(111,91,255,.55); }
+.ofish-badge-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(37,99,235,.55); }
 .ofish-lang-btn {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 5px 8px; border-radius: 999px;
@@ -164,8 +162,8 @@ window.__ModuleLoader__.load({
 .ofish-tabs {
   display: flex; align-items: center; gap: 3px; padding: 3px;
   border-radius: 13px;
-  background: rgba(111,91,255,.08);
-  border: 1px solid rgba(111,91,255,.10);
+  background: rgba(37,99,235,.08);
+  border: 1px solid rgba(37,99,235,.10);
 }
 .ofish-tab {
   flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -180,7 +178,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base,#fff);
   color: var(--dsw-alias-label-primary,#1f2329);
   font-weight: 650;
-  box-shadow: 0 1px 4px rgba(31,35,41,.14), 0 0 0 1px rgba(111,91,255,.08);
+  box-shadow: 0 1px 4px rgba(31,35,41,.14), 0 0 0 1px rgba(37,99,235,.08);
 }
 
 /* ---------- CSS orb ---------- */
@@ -203,9 +201,9 @@ window.__ModuleLoader__.load({
   transition: filter .5s ease;
 }
 .ofish-orb-wrap.is-clickable { cursor: pointer; transition: filter .25s ease; user-select: none; }
-.ofish-orb-wrap.is-clickable:hover { filter: drop-shadow(0 10px 26px rgba(111,91,255,.26)) brightness(1.03); }
+.ofish-orb-wrap.is-clickable:hover { filter: drop-shadow(0 10px 26px rgba(37,99,235,.26)) brightness(1.03); }
 .ofish-orb-wrap.is-clickable:active { filter: brightness(.97); }
-.ofish-orb-wrap:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 6px; border-radius: 50%; }
+.ofish-orb-wrap:focus-visible { outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 6px; border-radius: 50%; }
 .ofish-orb {
   position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 1;
   -webkit-clip-path: circle(50% at 50% 50%);
@@ -359,8 +357,8 @@ window.__ModuleLoader__.load({
   flex-shrink: 0;
 }
 .ofish-dot.is-live {
-  background: linear-gradient(135deg,#8b7bff,#5b8fff);
-  box-shadow: 0 0 0 3px rgba(111,91,255,.14);
+  background: linear-gradient(135deg,#3b82f6,#1d4ed8);
+  box-shadow: 0 0 0 3px rgba(37,99,235,.14);
   animation: ofish-pulse 1.6s ease-in-out infinite;
 }
 
@@ -373,10 +371,10 @@ window.__ModuleLoader__.load({
 .ofish-empty-icon {
   display: flex; align-items: center; justify-content: center;
   width: 42px; height: 42px; border-radius: 14px;
-  color: var(--dsw-alias-brand-primary,#6f5bff);
-  background: linear-gradient(135deg, rgba(139,123,255,.16), rgba(91,143,255,.10));
-  border: 1px solid rgba(111,91,255,.16);
-  box-shadow: 0 6px 16px rgba(111,91,255,.10);
+  color: var(--ofish-accent,#2563eb);
+  background: linear-gradient(135deg, rgba(59,130,246,.16), rgba(29,78,216,.10));
+  border: 1px solid rgba(37,99,235,.16);
+  box-shadow: 0 6px 16px rgba(37,99,235,.10);
 }
 .ofish-empty-title {
   font-size: 13.5px; font-weight: 650; letter-spacing: -.1px;
@@ -412,12 +410,12 @@ window.__ModuleLoader__.load({
   box-shadow: 0 1px 2px rgba(31,35,41,.03);
 }
 .ofish-msg--assistant {
-  background: linear-gradient(135deg, rgba(111,91,255,.12), rgba(91,143,255,.05)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(111,91,255,.20);
+  background: linear-gradient(135deg, rgba(37,99,235,.12), rgba(29,78,216,.05)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(37,99,235,.20);
 }
 .ofish-msg--task {
-  background: linear-gradient(135deg, rgba(111,91,255,.08), rgba(111,91,255,.02)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(111,91,255,.20);
+  background: linear-gradient(135deg, rgba(37,99,235,.08), rgba(37,99,235,.02)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(37,99,235,.20);
 }
 .ofish-msg--user {
   background: var(--dsw-alias-bg-layer-2,#f5f6fa);
@@ -480,7 +478,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary,#6b7280);
   background: var(--dsw-alias-border-l1,rgba(31,35,41,.08));
 }
-.ofish-task.is-running .ofish-task-dot { background: var(--dsw-alias-brand-primary,#6f5bff); }
+.ofish-task.is-running .ofish-task-dot { background: var(--ofish-accent,#2563eb); }
 .ofish-task.is-done .ofish-task-dot { background: var(--dsw-alias-state-success-primary,#2f9e44); }
 .ofish-task.is-error .ofish-task-dot { background: var(--dsw-alias-state-error-primary,#d23f3f); }
 .ofish-task-title {
@@ -498,43 +496,43 @@ window.__ModuleLoader__.load({
 
 /* ---------- 底部通话栏 ---------- */
 .ofish-bottom {
-  flex-shrink: 0; display: flex; flex-direction: column; gap: 9px;
-  padding: 10px 10px 12px;
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 3px 8px 4px;
   border-top: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
   background: var(--dsw-alias-bg-layer-1,#fff);
   box-shadow: 0 -6px 20px rgba(31,35,41,.04);
 }
 .ofish-controls {
   display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: 6px 8px;
-  padding: 8px 9px; border-radius: 16px;
+  flex-wrap: wrap; gap: 2px 6px;
+  padding: 1px 6px; border-radius: 12px;
   border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
   background: var(--dsw-alias-bg-base,#fff);
 }
 .ofish-ctrl {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11.5px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; font-weight: 500;
   color: var(--dsw-alias-label-secondary,#6b7280);
   white-space: nowrap;
 }
-.ofish-ctrl-label { display: inline-flex; align-items: center; gap: 4px; }
+.ofish-ctrl-label { display: inline-flex; align-items: center; gap: 3px; }
 .ofish-switch {
-  position: relative; width: 38px; height: 22px; padding: 0;
+  position: relative; width: 30px; height: 16px; padding: 0;
   border: none; border-radius: 999px; cursor: pointer; flex-shrink: 0;
   background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
   transition: background .18s ease, box-shadow .18s ease;
 }
 .ofish-switch.is-on {
-  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
-  box-shadow: 0 2px 8px rgba(111,91,255,.28);
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  box-shadow: 0 1px 4px rgba(37,99,235,.26);
 }
 .ofish-switch-thumb {
-  position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+  position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
   border-radius: 50%; background: #fff;
-  box-shadow: 0 1px 3px rgba(0,0,0,.24);
+  box-shadow: 0 1px 2px rgba(0,0,0,.24);
   transition: transform .18s ease;
 }
-.ofish-switch.is-on .ofish-switch-thumb { transform: translateX(16px); }
+.ofish-switch.is-on .ofish-switch-thumb { transform: translateX(14px); }
 
 .ofish-seg {
   display: inline-flex; align-items: center; gap: 2px; padding: 3px;
@@ -552,31 +550,31 @@ window.__ModuleLoader__.load({
 }
 .ofish-seg-btn:hover { color: var(--dsw-alias-label-primary,#1f2329); }
 .ofish-seg-btn.is-active {
-  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
   color: #fff; font-weight: 600;
-  box-shadow: 0 3px 10px rgba(111,91,255,.24);
+  box-shadow: 0 3px 10px rgba(37,99,235,.24);
 }
-.ofish-seg--compact { padding: 2px; border-radius: 10px; }
-.ofish-seg--compact .ofish-seg-btn { padding: 3px 8px; font-size: 11px; border-radius: 8px; }
+.ofish-seg--compact { padding: 1px; border-radius: 8px; }
+.ofish-seg--compact .ofish-seg-btn { padding: 1px 6px; font-size: 10px; border-radius: 6px; }
 
 .ofish-cta {
-  width: 100%; min-height: 46px;
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 0 18px; border: none; border-radius: 999px;
-  background: linear-gradient(135deg, #8b7bff 0%, #6f5bff 48%, #5b8fff 100%);
-  color: #fff; font-size: 14px; font-weight: 650; letter-spacing: .2px; line-height: 1.2;
+  width: 100%; min-height: 28px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 12px; border: none; border-radius: 999px;
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 48%, #1d4ed8 100%);
+  color: #fff; font-size: 12px; font-weight: 650; letter-spacing: .2px; line-height: 1.2;
   cursor: pointer;
-  box-shadow: 0 10px 24px rgba(111,91,255,.32), inset 0 1px 0 rgba(255,255,255,.28);
+  box-shadow: 0 5px 14px rgba(37,99,235,.26), inset 0 1px 0 rgba(255,255,255,.28);
   transition: transform .16s ease, box-shadow .16s ease, opacity .16s ease;
 }
 .ofish-cta:hover {
   transform: translateY(-1px);
-  box-shadow: 0 14px 28px rgba(111,91,255,.36), inset 0 1px 0 rgba(255,255,255,.3);
+  box-shadow: 0 8px 18px rgba(37,99,235,.30), inset 0 1px 0 rgba(255,255,255,.3);
 }
 .ofish-cta:active { transform: translateY(0) scale(.995); }
 .ofish-cta:disabled {
   opacity: .62; cursor: default; transform: none;
-  box-shadow: 0 6px 16px rgba(111,91,255,.22);
+  box-shadow: 0 3px 10px rgba(37,99,235,.20);
 }
 .ofish-spinner {
   width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
@@ -630,8 +628,8 @@ window.__ModuleLoader__.load({
 }
 .ofish-input::placeholder { color: var(--dsw-alias-label-secondary,#6b7280); opacity: .72; }
 .ofish-input:focus {
-  border-color: var(--dsw-alias-brand-primary,#6f5bff);
-  box-shadow: 0 0 0 3px rgba(111,91,255,.16);
+  border-color: var(--ofish-accent,#2563eb);
+  box-shadow: 0 0 0 3px rgba(37,99,235,.16);
 }
 .ofish-input--readonly {
   color: var(--dsw-alias-label-secondary,#6b7280);
@@ -652,11 +650,11 @@ window.__ModuleLoader__.load({
   transition: transform .15s ease, box-shadow .15s ease, opacity .15s ease, background .15s ease;
 }
 .ofish-btn--primary {
-  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
   color: #fff;
-  box-shadow: 0 4px 12px rgba(111,91,255,.24);
+  box-shadow: 0 4px 12px rgba(37,99,235,.24);
 }
-.ofish-btn--primary:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(111,91,255,.30); }
+.ofish-btn--primary:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(37,99,235,.30); }
 .ofish-btn--primary:disabled {
   background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
   color: #fff; opacity: .75; cursor: default; transform: none; box-shadow: none;
@@ -673,16 +671,16 @@ window.__ModuleLoader__.load({
 .ofish-tag {
   display: inline-flex; align-items: center;
   padding: 2px 7px; border-radius: 999px;
-  background: rgba(111,91,255,.08);
+  background: rgba(37,99,235,.08);
   color: var(--dsw-alias-label-secondary,#6b7280);
   font-size: 10.5px; font-weight: 500; line-height: 1.4;
 }
 .ofish-tag.is-ok {
-  background: rgba(111,91,255,.12);
-  color: var(--dsw-alias-brand-primary,#6f5bff);
+  background: rgba(37,99,235,.12);
+  color: var(--ofish-accent,#2563eb);
 }
 .ofish-inline-msg { font-size: 11px; line-height: 1.45; }
-.ofish-inline-msg.is-ok { color: var(--dsw-alias-brand-primary,#6f5bff); }
+.ofish-inline-msg.is-ok { color: var(--ofish-accent,#2563eb); }
 .ofish-inline-msg.is-err { color: var(--dsw-alias-state-error-primary,#d23f3f); }
 .ofish-help {
   font-size: 11px; line-height: 1.55;
@@ -725,7 +723,6 @@ window.__ModuleLoader__.load({
         style: { display: 'block', flexShrink: 0 },
       }, children);
     }
-    const iconBack = (size) => svg(size || 16, h('path', { d: 'M19 12H5M12 19l-7-7 7-7' }));
     const iconChevron = (size) => svg(size || 11, h('path', { d: 'M6 9l6 6 6-6' }));
     const iconVideo = (size) => svg(size || 15, h(React.Fragment, null,
       h('path', { d: 'M15 10l4.55-2.27A1 1 0 0 1 21 8.66v6.68a1 1 0 0 1-1.45.93L15 14' }),
@@ -758,6 +755,10 @@ window.__ModuleLoader__.load({
     const iconCamera = (size) => svg(size || 13, h(React.Fragment, null,
       h('path', { d: 'M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z' }),
       h('circle', { cx: 12, cy: 13, r: 3.2 }),
+    ));
+    const iconScreen = (size) => svg(size || 13, h(React.Fragment, null,
+      h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }),
+      h('path', { d: 'M8 20h8M12 16v4' }),
     ));
     const iconLock = (size) => svg(size || 12, h(React.Fragment, null,
       h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }),
@@ -1707,6 +1708,7 @@ void main() {
       const [speaking, setSpeaking] = useState(false);
       const speakingTimerRef = useRef(null);
       const [cameraOn, setCameraOn] = useState(false);
+      const [screenOn, setScreenOn] = useState(false);
       const [bottomBarH, setBottomBarH] = useState(0);
       const bottomBarRef = useRef(null);
       const wsRef = useRef(null);
@@ -1715,6 +1717,9 @@ void main() {
       const micRef = useRef(null);
       const camRef = useRef(null);
       const camPreviewRef = useRef(null);
+      const screenRef = useRef(null);
+      const screenPreviewRef = useRef(null);
+      const screenAutoVideoRef = useRef(false);
       const playRef = useRef(null);
       const msgListRef = useRef(null);
       const qualityRef = useRef(quality);
@@ -1883,6 +1888,7 @@ void main() {
           const canvas = document.createElement('canvas');
           const sendFrame = () => {
             if (!camRef.current) return;
+            if (screenRef.current) return; // 屏幕共享优先：屏幕帧接管 omni 的画面输入
             const ws = wsRef.current;
             if (!ws || ws.readyState !== 1) return;
             const w = videoEl.videoWidth; const h = videoEl.videoHeight;
@@ -1902,6 +1908,83 @@ void main() {
         } catch (error) {
           setCameraOn(false);
           setAvError(describeAvError('camera', error));
+        }
+      };
+      const stopScreen = () => {
+        const s = screenRef.current;
+        screenRef.current = null;
+        setScreenOn(false);
+        // 未连接时开启屏幕共享自动切到的视频模式，在关闭共享且尚未开始通话时还原，避免摄像头被顺带打开。
+        if (screenAutoVideoRef.current && !status.connected) setVideo(false);
+        screenAutoVideoRef.current = false;
+        if (!s) return;
+        if (s.timer) clearInterval(s.timer);
+        try {
+          s.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+        } catch { /* 忽略 */ }
+        try { s.video.srcObject = null; } catch { /* 忽略 */ }
+      };
+      const startScreenShare = async () => {
+        if (screenRef.current) return;
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+          setLocalError('当前环境不支持屏幕共享：请在 Chrome 中打开 Web GUI（需要安全上下文），并允许屏幕共享。');
+          return;
+        }
+        // 视频帧只会在 omni/视频模式会话里被接受；已连接的音频模式会话无法中途切换。
+        if (status.connected && !video) {
+          setLocalError('屏幕共享需要视频模式：请先结束通话，再以视频模式开始通话。');
+          return;
+        }
+        setLocalError(null);
+        try {
+          const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          if (screenRef.current) {
+            try { stream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+            return;
+          }
+          const videoEl = document.createElement('video');
+          videoEl.autoplay = true; videoEl.muted = true; videoEl.playsInline = true;
+          videoEl.srcObject = stream;
+          try { await videoEl.play(); } catch { /* 忽略 */ }
+          const canvas = document.createElement('canvas');
+          const sendFrame = () => {
+            if (!screenRef.current) return;
+            const ws = wsRef.current;
+            if (!ws || ws.readyState !== 1) return;
+            const w = videoEl.videoWidth; const h = videoEl.videoHeight;
+            if (!w || !h) return;
+            const scale = Math.min(1280 / w, 1280 / h, 1);
+            canvas.width = Math.max(1, Math.round(w * scale));
+            canvas.height = Math.max(1, Math.round(h * scale));
+            const c2d = canvas.getContext('2d');
+            if (!c2d) return;
+            c2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', qualityRef.current === 'hd' ? 0.9 : 0.6);
+            try { ws.send(JSON.stringify({ type: 'video', data: dataUrl.replace(/^data:[^,]*,/, '') })); } catch { /* 忽略 */ }
+          };
+          const timer = setInterval(sendFrame, 1000);
+          const track = typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks()[0] : null;
+          if (track) {
+            track.onended = () => { stopScreen(); };
+          }
+          screenRef.current = { stream, video: videoEl, canvas, timer };
+          setScreenOn(true);
+          // 屏幕优先于摄像头：停掉摄像头采集，释放设备；关闭屏幕共享后若 video 仍开则自动恢复。
+          stopCamera();
+          if (!status.connected) { screenAutoVideoRef.current = true; setVideo(true); }
+        } catch (error) {
+          const name = (error && error.name) || '';
+          // 用户取消/拒绝选择屏幕：静默回到关闭，不报错。
+          if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'AbortError') return;
+          if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+            setLocalError('未找到可共享的屏幕或窗口。');
+            return;
+          }
+          if (name === 'SecurityError') {
+            setLocalError('屏幕共享被浏览器安全策略拒绝：请使用 Chrome 打开 Web GUI，并通过 https 或 localhost 访问。');
+            return;
+          }
+          setLocalError('屏幕共享失败：' + ((error && error.message) ? String(error.message) : (name || '未知错误')));
         }
       };
       const startMic = async () => {
@@ -2009,12 +2092,13 @@ void main() {
           .catch((err) => { setLocalError(String((err && err.message) || err || '打开浏览器失败')); });
       };
 
-      // 连接后自动开麦克风；断开后收掉麦克风、播放与音频通道（摄像头由 video 开关单独控制）。
+      // 连接后自动开麦克风；断开后收掉麦克风、播放、音频通道与屏幕共享（摄像头由 video 开关单独控制）。
       useEffect(() => {
         if (!status.connected) {
           audioGenRef.current += 1;
           stopMic();
           stopPlayback();
+          stopScreen();
           const ws = wsRef.current;
           wsRef.current = null;
           if (ws) { try { ws.close(); } catch { /* 忽略 */ } }
@@ -2022,6 +2106,7 @@ void main() {
           return undefined;
         }
         setAvError(null);
+        screenAutoVideoRef.current = false;
         const gen = ++audioGenRef.current;
         void openAudioSocket(gen);
         void startMic();
@@ -2029,10 +2114,12 @@ void main() {
       }, [status.connected]);
 
       // 摄像头预览只跟开关走：开关打开就启动摄像头（即使尚未开始通话），关闭就停止。
+      // 屏幕共享开启时让位给屏幕（屏幕优先）；屏幕关闭后若摄像头开关仍开着会自动恢复。
       useEffect(() => {
+        if (screenOn) { stopCamera(); return; }
         if (video) void startCamera();
         else stopCamera();
-      }, [video]);
+      }, [video, screenOn]);
 
       // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
       useEffect(() => {
@@ -2047,10 +2134,24 @@ void main() {
         return () => { try { v.srcObject = null; } catch { /* 忽略 */ } };
       }, [cameraOn]);
 
+      // 左下角屏幕共享预览（不镜像）：与发送帧共用同一个 MediaStream
+      useEffect(() => {
+        const v = screenPreviewRef.current;
+        const s = screenRef.current;
+        if (!screenOn || !v || !s) return undefined;
+        try {
+          v.srcObject = s.stream;
+          const p = v.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch { /* 忽略 */ }
+        return () => { try { v.srcObject = null; } catch { /* 忽略 */ } };
+      }, [screenOn]);
+
       // 卸载清理
       useEffect(() => () => {
         stopMic();
         stopCamera();
+        stopScreen();
         stopPlayback();
         const ws = wsRef.current;
         wsRef.current = null;
@@ -2208,11 +2309,6 @@ void main() {
 
       const topBar = h('header', { className: 'ofish-header' },
         h('div', { className: 'ofish-header-top' },
-          h('button', {
-            type: 'button', className: 'ofish-icon-btn',
-            title: '返回对话', 'aria-label': '返回对话',
-            onClick: () => setTab('chat'),
-          }, iconBack(17)),
           h('div', { className: 'ofish-title-wrap' },
             h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'),
             h('div', { className: 'ofish-subtitle' }, connected ? '实时通话进行中' : '全模态实时对话'),
@@ -2451,6 +2547,14 @@ void main() {
             h('span', { className: 'ofish-ctrl-label' }, iconCamera(13), h('span', null, '摄像头')),
             h(Switch, { checked: video, onChange: setVideo, label: '摄像头' }),
           ),
+          h('div', { className: 'ofish-ctrl', title: '录屏：把桌面共享给 omni（使用浏览器屏幕共享）' },
+            h('span', { className: 'ofish-ctrl-label' }, iconScreen(13), h('span', null, '屏幕共享')),
+            h(Switch, {
+              checked: screenOn,
+              onChange: (on) => { if (on) void startScreenShare(); else stopScreen(); },
+              label: '屏幕共享',
+            }),
+          ),
           h('div', { className: 'ofish-ctrl' },
             h('span', { className: 'ofish-ctrl-label' }, '清晰度'),
             h(Segmented, {
@@ -2490,7 +2594,16 @@ void main() {
           height: '100%', minHeight: 0, overflow: 'hidden',
         },
       }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar,
-        cameraOn ? h('div', {
+        screenOn ? h('div', {
+          className: 'ofish-cam-preview is-screen' + (tab === 'chat' ? ' is-raised' : ''),
+          style: { bottom: previewBottom + 'px' },
+        },
+          h('video', {
+            ref: screenPreviewRef, className: 'ofish-screen-video',
+            autoPlay: true, muted: true, playsInline: true,
+          }),
+          h('span', { className: 'ofish-cam-label' }, '屏幕共享'),
+        ) : cameraOn ? h('div', {
           className: 'ofish-cam-preview' + (tab === 'chat' ? ' is-raised' : ''),
           style: { bottom: previewBottom + 'px' },
         },

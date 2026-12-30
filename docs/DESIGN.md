@@ -69,8 +69,9 @@
 - **对话**：orb 状态区 + 最新一条 `assistant` 回复（没有则空态）；整组水平/垂直居中（`.ofish-chat--center` + `.ofish-chat-group`，内容超高时正常滚动）。
 - **消息详情**：任务列表（主/独立、状态、进度、追加数）+ 完整 transcript（role 标签）。
 - **设置**：服务连接（只读 endpoint）、API Key、声音、系统提示词、麦克风与摄像头权限。
-- 底部通话栏（开始/结束通话、摄像头/清晰度、语言切换、错误与重试授权）只在「对话」tab 显示。
+- 底部通话栏（紧凑两行：第一行 摄像头 / 屏幕共享 / 清晰度 开关，第二行小号 开始/结束通话 按钮；错误提示行按需出现）只在「对话」tab 显示。面板强调色统一为蓝色（`--ofish-accent: #2563eb`，亮 #3b82f6 / 深 #1d4ed8），不改 DSH 全局主题与 orb WebGL 颜色。
 - **摄像头预览**：开启摄像头时显示在面板左下角（`.ofish-cam-preview`，4:3 镜像小窗，仅视频模式）；用 `ResizeObserver` 观察底部通话栏高度并动态设置 `bottom`，在「对话」tab 抬到通话栏上方避免遮挡。
+- **屏幕共享**：底部通话栏「屏幕共享」开关调用标准 `navigator.mediaDevices.getDisplayMedia({video:true,audio:false})`；成功后在面板左下角显示不镜像的屏幕预览（`.ofish-cam-preview.is-screen`，16:9，`屏幕共享` 标签），每 1s 用 canvas 截 JPEG 通过音频 WebSocket `{type:'video', data}` 发给 Host（与摄像头共用 `currentVideoFrame`）。屏幕优先于摄像头：开启屏幕共享时停止摄像头采集/预览，帧只来自屏幕；关闭后若摄像头开关（`video`）仍开则自动恢复。未连接时开启会 `setVideo(true)` 以便下一次通话进入 omni/视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示并拒绝，不假装成功。`track.onended`（浏览器「停止共享」）、断开连接、卸载都会停止屏幕流和定时器。
 
 ## HTTP / WS 路由（Host）
 
