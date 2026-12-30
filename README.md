@@ -84,7 +84,7 @@ flowchart LR
         endpoint: 'wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5'
         refAudioLang: 'zh'          # 'zh' | 'en'，内置参考音色（URL query ref_audio_lang）
         apiKeyRef: 'MINICPM_O_API_KEY'  # DSH 凭据名（不是明文 key）
-        video: true                 # 摄像头默认打开
+        video: false                # 摄像头默认关闭（可在通话栏打开）
         voiceRef: ''                # 可选：参考音频 WAV 路径（16kHz 单声道 PCM16）
 ```
 
@@ -96,7 +96,7 @@ flowchart LR
 - **API Key**：输入后保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
 - **声音**：`refAudioLang`（中文 / English）+ 可选的 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16）；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
-- **麦克风与摄像头权限**：默认开启声音和视频录制；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
+- **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
 - 桌面 App（Electron 壳）通常仅允许麦克风；摄像头可通过「在浏览器中打开（启用摄像头）」在浏览器 Web GUI 中启用。
 
 ### 本地持久化文件（都在插件目录，已加入 `.gitignore`）
