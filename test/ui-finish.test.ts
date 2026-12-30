@@ -613,19 +613,23 @@ describe('卡片弹窗不改变浮窗位置', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. 折叠 / 展开不改变 orb 屏幕位置。
+// 7. 收起/展开各自恢复该状态上次保存的窗口位置。
 // ---------------------------------------------------------------------------
 
-describe('折叠详细模式时 orb 位置保持', () => {
-  it('captures the orb center before collapse/expand and corrects the window position in a layout effect', () => {
+describe('收起/展开各自恢复上次位置', () => {
+  it('stores separate collapsed and expanded positions and restores the matching one on toggle', () => {
     const text = sourceFile.text;
     expect(text).toContain('const setCollapsedKeepingOrb');
-    expect(text).toContain('collapseAnchorRef');
-    expect(text).toContain('useLayoutEffect');
-    expect(text).toMatch(/setCollapsed\(\s*next\s*\)/);
+    expect(text).toContain('collapsedPositionRef');
+    expect(text).toContain('expandedPositionRef');
+    expect(text).toMatch(/setPosition\(collapsedPositionRef\.current\)/);
+    expect(text).toMatch(/setPosition\(expandedPositionRef\.current\)/);
+    expect(text).toContain('setCollapsed(true)');
+    expect(text).toContain('setCollapsed(false)');
     expect(text).toContain('setCollapsedKeepingOrb(true)');
     expect(text).toContain('setCollapsedKeepingOrb(false)');
-    expect(text).toContain('o.left + o.width / 2');
-    expect(text).toMatch(/right: r\.right - w\.right - dx/);
+    expect(text).toMatch(
+      /if \(collapsed\) collapsedPositionRef\.current = position;[\s\S]*else expandedPositionRef\.current = position;/,
+    );
   });
 });

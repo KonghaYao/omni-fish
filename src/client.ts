@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useState, useEffect, useLayoutEffect, useRef } = React;
+    const { useState, useEffect, useRef } = React;
 
     const FLOATING_OVERLAY_ID = 'omni-fish.floating';
     const FLOATING_ORDER = 100;
@@ -2191,6 +2191,9 @@ void main() {
         }
         return null;
       });
+      // 分别记住收起/展开两个状态的位置；切换时恢复对应状态的位置，避免弹窗或折叠操作改变它们。
+      const collapsedPositionRef = useRef(position);
+      const expandedPositionRef = useRef(position);
       const [isNarrow, setIsNarrow] = useState(
         typeof window !== 'undefined' && typeof window.matchMedia === 'function'
           ? window.matchMedia(FLOAT_NARROW_QUERY).matches
@@ -2272,7 +2275,6 @@ void main() {
       const windowRef = useRef(null);
       const cardsRef = useRef(null);
       const orbRef = useRef(null);
-      const collapseAnchorRef = useRef(null);
       const [userLine, setUserLine] = useState(null);
       const userLineShownRef = useRef('');
       // 实时音频电平（不触发 React 重渲染）：mic / play 各自的 AnalyserNode，level 为平滑后的 0..1。
@@ -2505,39 +2507,21 @@ void main() {
         };
       }, [collapsed, messagesOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
 
-      // 折叠/展开时固定 orb 的屏幕中心，避免“关闭详细模式”时 orb 跳到另一个位置。
+      // 收起 / 展开后恢复该状态上次保存的位置；位置由用户拖动或初始锚点决定。
       const setCollapsedKeepingOrb = (next) => {
-        const orb = orbRef.current;
-        const root = rootRef.current;
-        if (orb && root) {
-          const o = orb.getBoundingClientRect();
-          const r = root.getBoundingClientRect();
-          collapseAnchorRef.current = { x: o.left + o.width / 2 - r.left, y: o.top + o.height / 2 - r.top };
+        if (next) {
+          setPosition(collapsedPositionRef.current);
+          setCollapsed(true);
+          return;
         }
-        setCollapsed(next);
+        setPosition(expandedPositionRef.current);
+        setCollapsed(false);
       };
 
-      useLayoutEffect(() => {
-        const target = collapseAnchorRef.current;
-        if (!target) return;
-        collapseAnchorRef.current = null;
-        const root = rootRef.current;
-        const win = windowRef.current;
-        const orb = orbRef.current;
-        if (!root || !win || !orb) return;
-        const r = root.getBoundingClientRect();
-        const w = win.getBoundingClientRect();
-        const o = orb.getBoundingClientRect();
-        const currentX = o.left + o.width / 2 - r.left;
-        const currentY = o.top + o.height / 2 - r.top;
-        const dx = target.x - currentX;
-        const dy = target.y - currentY;
-        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-        setPosition({
-          right: r.right - w.right - dx,
-          bottom: r.bottom - w.bottom - dy,
-        });
-      }, [collapsed]);
+      useEffect(() => {
+        if (collapsed) collapsedPositionRef.current = position;
+        else expandedPositionRef.current = position;
+      }, [collapsed, position]);
 
       const runAction = (path: string, body: any = undefined) => {
         if (starting) return;
