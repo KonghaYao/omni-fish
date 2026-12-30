@@ -655,6 +655,7 @@ export function apply(ctx, config = {}) {
   let memoryCompacting = false;
   let memoryLastAttemptAt = 0;
   let memoryCompactTimer = null;
+  let memoryCompactionController = null;
   let memoryCompactionCount = 0;
 
   const memorySnapshot = () => ({
@@ -699,6 +700,7 @@ export function apply(ctx, config = {}) {
     memoryCompacting = true;
     memoryLastAttemptAt = now;
     const controller = new AbortController();
+    memoryCompactionController = controller;
     let timer = null;
     try {
       const prompt = buildCompactionPrompt({ previousCompact: memory.compact, entries: selected.candidates });
@@ -732,6 +734,7 @@ export function apply(ctx, config = {}) {
       return { ok: false, compacted: false, error: String(error?.message ?? error) };
     } finally {
       if (timer !== null) clearTimeout(timer);
+      if (memoryCompactionController === controller) memoryCompactionController = null;
       memoryCompacting = false;
     }
   };
@@ -1122,11 +1125,13 @@ export function apply(ctx, config = {}) {
         const childAgent = ctx.agents?.get?.(entry.childId);
         if (!childAgent) throw new Error('独立任务子 agent 当前不在线，无法追加；请在 message 中写明「独立执行」新建任务');
         const waiter = bridge.watchTurn(childAgent, { onProgress });
+        entry.waiter = waiter;
         const controller = entry.controller || new AbortController();
         entry.controller = controller;
         await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: omniStandaloneText(entry, message) }], { signal: controller.signal });
         waiter.watchIdle();
         const text = await waiter.done;
+        entry.waiter = null;
         resultText = text === '' ? '(subagent 未返回文本)' : text;
       }
     } catch (error) {
@@ -1561,8 +1566,31 @@ export function apply(ctx, config = {}) {
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    // 先摘掉挂在 agent.ctx 上的 watcher：它们不随插件 ctx 销毁，否则旧实例的回调会在每次
+    // agent/turn-stopping 继续用旧 state 发提醒（曾导致重复的「omni 正在等待回复」）。
+    if (mainWatch) {
+      try { mainWatch.dispose(); } catch { /* 忽略 */ }
+      mainWatch = null;
+    }
     stop();
     for (const taskId of [...replyFallbackTimers.keys()]) clearReplyFallback(taskId);
+    if (outboxFlushTimer !== null) { try { clearTimeout(outboxFlushTimer); } catch { /* 忽略 */ } outboxFlushTimer = null; }
+    if (historyTimer !== null) { try { clearTimeout(historyTimer); } catch { /* 忽略 */ } historyTimer = null; }
+    if (memoryCompactTimer !== null) { try { clearTimeout(memoryCompactTimer); } catch { /* 忽略 */ } memoryCompactTimer = null; }
+    if (memoryCompactionController !== null) {
+      try { memoryCompactionController.abort(); } catch { /* 忽略 */ }
+      memoryCompactionController = null;
+    }
+    // 独立任务：取消回合 watcher、中止进行中的 activation、释放 subagent 会话。
+    for (const entry of state.tasks) {
+      try { if (entry.waiter && typeof entry.waiter.cancel === 'function') entry.waiter.cancel(); } catch { /* 忽略 */ }
+      entry.waiter = null;
+      try { if (entry.controller && typeof entry.controller.abort === 'function') entry.controller.abort(); } catch { /* 忽略 */ }
+      try {
+        if (entry.activation && typeof entry.activation.dispose === 'function') void entry.activation.dispose();
+      } catch { /* 忽略 */ }
+      entry.activation = null;
+    }
     for (const dispose of disposers) { try { dispose(); } catch { /* 忽略 */ } }
     disposers.length = 0;
     for (const ws of audioClients) { try { ws.close(); } catch { /* 忽略 */ } }
