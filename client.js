@@ -248,6 +248,14 @@ window.__ModuleLoader__.load({
   animation: ofish-breathe 6s ease-in-out infinite;
   transition: filter .5s ease, opacity .5s ease, box-shadow .5s ease;
 }
+/* Canvas 极光丝带层（内部画面由 JS 绘制） */
+.ofish-orb-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 2;
+  border-radius: 50%;
+  -webkit-clip-path: circle(50% at 50% 50%);
+  clip-path: circle(50% at 50% 50%);
+  pointer-events: none;
+}
 .ofish-orb::before {
   content: ''; position: absolute; inset: -12%; z-index: 1;
   border-radius: 50%;
@@ -879,6 +887,165 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' }),
     ));
 
+    // ---- orb 内部极光丝带：Canvas 2D 绘制（液态丝带，接近参考图的白色玻璃球） ----
+    const ORB_PALETTES = {
+      idle: {
+        speed: 0.55, amp: 1,
+        upper: ['#ff1787', '#ff2fbb', '#a03cff', '#2f55ff', '#12a8ff', '#4fe8ff'],
+        lower: ['#ffe46f', '#ffb23f', '#ff8a2f'],
+        streak: ['#3f5cff', '#1fc4ff'],
+      },
+      listening: {
+        speed: 1.15, amp: 1.15,
+        upper: ['#1f8dff', '#2fb6ff', '#20d6ff', '#4f7dff', '#6fe6ff', '#b8f4ff'],
+        lower: ['#d8f6ff', '#7fe0ff', '#4fc8ff'],
+        streak: ['#3f7dff', '#2fd6ff'],
+      },
+      speaking: {
+        speed: 2.2, amp: 1.4,
+        upper: ['#ff1787', '#ff2fbb', '#ff5c9a', '#ff8a3f', '#ffd35a', '#ffe88a'],
+        lower: ['#ffe46f', '#ffb23f', '#ff7a2f'],
+        streak: ['#ff7a5a', '#ffd35a'],
+      },
+      thinking: {
+        speed: 1.6, amp: 1.2,
+        upper: ['#b03cff', '#c04cff', '#7c5cff', '#3f6cff', '#4fc8ff', '#9fe6ff'],
+        lower: ['#e6c6ff', '#d29bff', '#b06bff'],
+        streak: ['#7c6cff', '#4fc8ff'],
+      },
+      connecting: {
+        speed: 0.8, amp: 0.95,
+        upper: ['#c79cff', '#d6a8ff', '#a9a0ff', '#8fa8ff', '#9fd0ff', '#cfefff'],
+        lower: ['#f0e2c8', '#e8c9b8', '#d9b8c8'],
+        streak: ['#a9a0ff', '#9fc8ff'],
+      },
+      queue: {
+        speed: 0.8, amp: 0.95,
+        upper: ['#c79cff', '#d6a8ff', '#a9a0ff', '#8fa8ff', '#9fd0ff', '#cfefff'],
+        lower: ['#f0e2c8', '#e8c9b8', '#d9b8c8'],
+        streak: ['#a9a0ff', '#9fc8ff'],
+      },
+    };
+
+    function orbLinear(ctx, x0, x1, colors) {
+      const gradient = ctx.createLinearGradient(x0, 0, x1, 0);
+      const last = Math.max(1, colors.length - 1);
+      for (let i = 0; i < colors.length; i++) {
+        gradient.addColorStop(colors.length === 1 ? 0 : i / last, colors[i]);
+      }
+      return gradient;
+    }
+
+    function drawOrbCanvas(canvas, ctx, timeSec, state) {
+      const palette = ORB_PALETTES[state] || ORB_PALETTES.idle;
+      const w = canvas.width;
+      const h = canvas.height;
+      if (w === 0 || h === 0) return;
+      const t = timeSec * (palette.speed || 1);
+      const amp = palette.amp || 1;
+      const wob = Math.sin(t * 1.1) * 0.012 * amp;
+      const wob2 = Math.cos(t * 0.9) * 0.009 * amp;
+      ctx.clearRect(0, 0, w, h);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, w / 2, 0, Math.PI * 2);
+      ctx.clip();
+      // 下方 黄→橙 丝带
+      const yb = 0.585 + wob2;
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.010) + 'px)';
+      ctx.fillStyle = orbLinear(ctx, 0.10 * w, 0.92 * w, palette.lower);
+      ctx.beginPath();
+      ctx.moveTo(0.12 * w, yb * h);
+      ctx.bezierCurveTo(0.30 * w, (yb - 0.085) * h, 0.62 * w, (yb - 0.075) * h, 0.87 * w, (yb - 0.02) * h);
+      ctx.bezierCurveTo(0.64 * w, (yb + 0.07) * h, 0.34 * w, (yb + 0.078) * h, 0.12 * w, yb * h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      // 右侧 蓝/青 副带
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.011) + 'px)';
+      ctx.fillStyle = orbLinear(ctx, 0.36 * w, 0.97 * w, palette.streak);
+      ctx.beginPath();
+      ctx.moveTo(0.34 * w, (0.455 + wob) * h);
+      ctx.bezierCurveTo(0.52 * w, (0.40 + wob) * h, 0.78 * w, (0.40 + wob) * h, 0.96 * w, (0.46 + wob) * h);
+      ctx.bezierCurveTo(0.78 * w, (0.55 + wob) * h, 0.54 * w, (0.56 + wob) * h, 0.34 * w, (0.455 + wob) * h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      // 上方 洋红→粉→紫→蓝→青 透镜形主带
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.008) + 'px)';
+      ctx.fillStyle = orbLinear(ctx, 0.06 * w, 0.99 * w, palette.upper);
+      ctx.beginPath();
+      ctx.moveTo(0.08 * w, (0.44 + wob) * h);
+      ctx.bezierCurveTo(0.25 * w, (0.19 + wob) * h, 0.60 * w, (0.19 + wob) * h, 0.90 * w, (0.40 + wob) * h);
+      ctx.bezierCurveTo(0.62 * w, (0.53 + wob) * h, 0.32 * w, (0.56 + wob) * h, 0.08 * w, (0.44 + wob) * h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      // 中间白色高光带
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.004) + 'px)';
+      ctx.strokeStyle = 'rgba(255,255,255,.92)';
+      ctx.lineWidth = w * 0.03;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0.07 * w, (0.49 + wob) * h);
+      ctx.bezierCurveTo(0.28 * w, (0.43 + wob) * h, 0.56 * w, (0.47 + wob) * h, 0.80 * w, (0.45 + wob) * h);
+      ctx.stroke();
+      ctx.restore();
+      // 右端白色小高光
+      ctx.save();
+      ctx.filter = 'blur(' + (w * 0.01) + 'px)';
+      ctx.fillStyle = 'rgba(255,255,255,.7)';
+      ctx.beginPath();
+      ctx.ellipse(0.80 * w, (0.445 + wob) * h, 0.06 * w, 0.022 * w, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+    }
+
+    function OrbCanvas({ state }) {
+      const ref = useRef(null);
+      const stateRef = useRef(state);
+      stateRef.current = state;
+      useEffect(() => {
+        const canvas = ref.current;
+        if (!canvas) return undefined;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return undefined;
+        let raf = 0;
+        let disposed = false;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const resize = () => {
+          const rect = canvas.getBoundingClientRect();
+          if (!rect.width) return;
+          const size = Math.max(1, Math.round(rect.width * dpr));
+          if (canvas.width !== size) { canvas.width = size; canvas.height = size; }
+        };
+        resize();
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+        if (observer) observer.observe(canvas);
+        const reduceMotion = typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const tick = (now) => {
+          if (disposed) return;
+          drawOrbCanvas(canvas, ctx, (now - start) / 1000, stateRef.current || 'idle');
+          raf = requestAnimationFrame(tick);
+        };
+        if (reduceMotion) drawOrbCanvas(canvas, ctx, 0, stateRef.current || 'idle');
+        else raf = requestAnimationFrame(tick);
+        return () => {
+          disposed = true;
+          if (raf) cancelAnimationFrame(raf);
+          if (observer) observer.disconnect();
+        };
+      }, []);
+      return h('canvas', { ref, className: 'ofish-orb-canvas', 'aria-hidden': 'true' });
+    }
+
     // ---- 通用小控件 ----
     function Switch({ checked, onChange, label }) {
       return h('button', {
@@ -1503,14 +1670,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ofish-orb-ripple' }),
           h('div', { className: 'ofish-orb-ripple is-second' }),
           h('div', { className: 'ofish-orb', style: { clipPath: 'circle(50% at 50% 50%)', WebkitClipPath: 'circle(50% at 50% 50%)', borderRadius: '50%' } },
-            h('div', { className: 'ofish-orb-blob is-1' }),
-            h('div', { className: 'ofish-orb-blob is-2' }),
-            h('div', { className: 'ofish-orb-blob is-3' }),
-            h('div', { className: 'ofish-orb-blob is-4' }),
-            h('div', { className: 'ofish-orb-mist is-1' }),
-            h('div', { className: 'ofish-orb-mist is-2' }),
-            h('div', { className: 'ofish-orb-mist is-3' }),
-            h('div', { className: 'ofish-orb-wave' }),
+            h(OrbCanvas, { state: orbState }),
           ),
         ),
         h('div', { className: 'ofish-status' },
