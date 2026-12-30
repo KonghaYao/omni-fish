@@ -81,14 +81,9 @@ window.__ModuleLoader__.load({
   box-shadow: 0 4px 14px rgba(31,35,41,.22);
 }
 .ofish-cam-preview.is-raised { bottom: 150px; }
-.ofish-cam-preview.is-screen { aspect-ratio: 16 / 9; width: 168px; }
 .ofish-cam-video {
   display: block; width: 100%; height: 100%; object-fit: cover;
   transform: scaleX(-1); background: #000;
-}
-.ofish-screen-video {
-  display: block; width: 100%; height: 100%; object-fit: contain;
-  transform: none; background: #000;
 }
 .ofish-cam-label {
   position: absolute; left: 6px; top: 5px; padding: 1px 5px; border-radius: 5px;
@@ -1709,6 +1704,7 @@ void main() {
       const speakingTimerRef = useRef(null);
       const [cameraOn, setCameraOn] = useState(false);
       const [screenOn, setScreenOn] = useState(false);
+      const videoMode = video || screenOn;
       const [bottomBarH, setBottomBarH] = useState(0);
       const bottomBarRef = useRef(null);
       const wsRef = useRef(null);
@@ -1718,8 +1714,6 @@ void main() {
       const camRef = useRef(null);
       const camPreviewRef = useRef(null);
       const screenRef = useRef(null);
-      const screenPreviewRef = useRef(null);
-      const screenAutoVideoRef = useRef(false);
       const playRef = useRef(null);
       const msgListRef = useRef(null);
       const qualityRef = useRef(quality);
@@ -1795,7 +1789,7 @@ void main() {
         if (status.connected) {
           runAction('/api/omni-fish/v4/stop');
         } else {
-          runAction('/api/omni-fish/v4/start', { video, lang, tools: true, quality, sessionId: panelSessionId });
+          runAction('/api/omni-fish/v4/start', { video: videoMode, lang, tools: true, quality, sessionId: panelSessionId });
         }
       };
 
@@ -1914,9 +1908,6 @@ void main() {
         const s = screenRef.current;
         screenRef.current = null;
         setScreenOn(false);
-        // 未连接时开启屏幕共享自动切到的视频模式，在关闭共享且尚未开始通话时还原，避免摄像头被顺带打开。
-        if (screenAutoVideoRef.current && !status.connected) setVideo(false);
-        screenAutoVideoRef.current = false;
         if (!s) return;
         if (s.timer) clearInterval(s.timer);
         try {
@@ -1971,7 +1962,6 @@ void main() {
           setScreenOn(true);
           // 屏幕优先于摄像头：停掉摄像头采集，释放设备；关闭屏幕共享后若 video 仍开则自动恢复。
           stopCamera();
-          if (!status.connected) { screenAutoVideoRef.current = true; setVideo(true); }
         } catch (error) {
           const name = (error && error.name) || '';
           // 用户取消/拒绝选择屏幕：静默回到关闭，不报错。
@@ -2106,7 +2096,6 @@ void main() {
           return undefined;
         }
         setAvError(null);
-        screenAutoVideoRef.current = false;
         const gen = ++audioGenRef.current;
         void openAudioSocket(gen);
         void startMic();
@@ -2114,12 +2103,11 @@ void main() {
       }, [status.connected]);
 
       // 摄像头预览只跟开关走：开关打开就启动摄像头（即使尚未开始通话），关闭就停止。
-      // 屏幕共享开启时让位给屏幕（屏幕优先）；屏幕关闭后若摄像头开关仍开着会自动恢复。
+      // 屏幕共享不占用/替换摄像头预览：摄像头开则照常显示摄像头，屏幕帧只是优先于摄像头帧发送。
       useEffect(() => {
-        if (screenOn) { stopCamera(); return; }
         if (video) void startCamera();
         else stopCamera();
-      }, [video, screenOn]);
+      }, [video]);
 
       // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
       useEffect(() => {
@@ -2133,19 +2121,6 @@ void main() {
         } catch { /* 忽略 */ }
         return () => { try { v.srcObject = null; } catch { /* 忽略 */ } };
       }, [cameraOn]);
-
-      // 左下角屏幕共享预览（不镜像）：与发送帧共用同一个 MediaStream
-      useEffect(() => {
-        const v = screenPreviewRef.current;
-        const s = screenRef.current;
-        if (!screenOn || !v || !s) return undefined;
-        try {
-          v.srcObject = s.stream;
-          const p = v.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        } catch { /* 忽略 */ }
-        return () => { try { v.srcObject = null; } catch { /* 忽略 */ } };
-      }, [screenOn]);
 
       // 卸载清理
       useEffect(() => () => {
@@ -2375,10 +2350,10 @@ void main() {
         h('div', { className: 'ofish-empty-icon' }, iconChat(20)),
         h('div', { className: 'ofish-empty-title' }, '准备就绪，开始对话吧'),
         h('div', { className: 'ofish-empty-desc' },
-          '点击下方“' + (video ? '开始视频通话' : '开始语音通话') + '”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'),
+          '点击下方“' + (videoMode ? '开始视频通话' : '开始语音通话') + '”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'),
         h('div', { className: 'ofish-empty-pills' },
           h('span', { className: 'ofish-pill' }, '语言 · ' + langLabel),
-          h('span', { className: 'ofish-pill' }, video ? '视频模式' : '语音模式'),
+          h('span', { className: 'ofish-pill' }, videoMode ? '视频模式' : '语音模式'),
           h('span', { className: 'ofish-pill' }, quality === 'hd' ? '高清' : '普通'),
         ),
       );
@@ -2571,7 +2546,7 @@ void main() {
         },
           starting ? h('span', { className: 'ofish-spinner' })
             : (connected ? iconStop(15) : iconVideo(16)),
-          connected ? '结束通话' : (video ? '开始视频通话' : '开始语音通话'),
+          connected ? '结束通话' : (videoMode ? '开始视频通话' : '开始语音通话'),
         ),
       ) : null;
 
@@ -2594,16 +2569,7 @@ void main() {
           height: '100%', minHeight: 0, overflow: 'hidden',
         },
       }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar,
-        screenOn ? h('div', {
-          className: 'ofish-cam-preview is-screen' + (tab === 'chat' ? ' is-raised' : ''),
-          style: { bottom: previewBottom + 'px' },
-        },
-          h('video', {
-            ref: screenPreviewRef, className: 'ofish-screen-video',
-            autoPlay: true, muted: true, playsInline: true,
-          }),
-          h('span', { className: 'ofish-cam-label' }, '屏幕共享'),
-        ) : cameraOn ? h('div', {
+        cameraOn ? h('div', {
           className: 'ofish-cam-preview' + (tab === 'chat' ? ' is-raised' : ''),
           style: { bottom: previewBottom + 'px' },
         },
