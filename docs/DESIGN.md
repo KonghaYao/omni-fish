@@ -1,0 +1,83 @@
+# omni-fish 设计说明
+
+## 定位
+
+一个自闭合的 DSH 插件：**MiniCPM-o 5.5 实时全双工前台** ↔ **DSH 主窗口 agent**。
+不引入 CPM-o-Desktop 的重原生依赖（onnxruntime / sherpa-onnx / sharp / sqlite-vec / better-sqlite3 等）；
+音/视频/语音感知由 MiniCPM-o 5.5 实时端点负责，持久化由 DSH 会话与插件自身的 JSON 历史完成。
+
+## 组件
+
+| 文件 | 职责 |
+| --- | --- |
+| `index.js` | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS |
+| `client.js` | 右侧面板：对话 / 消息详情 / 设置三个 tab；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
+| `lib/minicpm-client.js` | `semantic-v5` 实时协议最小 WebSocket 客户端（纯 JS，先 `import('ws')`，失败回退 DSH 安装内的 `ws`） |
+| `lib/dsh-bridge.js` | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具 |
+
+## 实时协议（semantic-v5）
+
+参考 OpenBMB/CPM-o-Desktop 的 `o5-adapter/wire-dialect.ts`（commit b34d39e）。
+
+**上行**
+
+- `session.init`：`protocol_version: '5'`、`input_mode: 'audio' | 'omni'`、`mode: 'full_duplex'`、`fc_duplex`、`generate_audio: true`、`system: { segments: [{ kind: 'text', text: <系统提示词> }, { kind: 'text', text: <历史上下文> }], tools: [delegate_task] }`、`config: { decoding_policy }`；可选 `tts_prompt_audio`（base64 WAV 16kHz mono）。
+- `input.append`：`audio_base64`（16kHz PCM16，经 `pcm16Base64ToFloat32Base64` 或用协议要求的格式）、`sample_rate: 16000`、可选 `video_frames: [<one JPEG base64>]`。
+- `input.tool_result`：`{ tool_call_id, content }`。
+- `input.standalone_event`：`{ content, event_id }`（fc_duplex 会话下的文字输入 / 异步结果推送）。
+
+**下行**
+
+- `session.created/queued/queue_update/queue_done/closed/error`。
+- `response.unit.started/committed`、`response.tool_call.begin/delta/done/abort`。
+- `response.spoken.delta`（`text` + `audio`；audio 为 base64），`response.think.delta`。
+
+## `delegate_task` 与任务模型
+
+`tools` 下发给 omni 的工具只有一个 `delegate_task`，参数 `{ message, task_id? }`：
+
+- **主任务**（默认，message 不含「独立执行」）：
+  - `ensureMainWatch(mainAgent)` 启动对主 agent 的监听；`bridge.steerNow(agent, message)` 调 `agent.steer()` 插入最近的 step 边界，不等结果。
+  - 立即 `input.tool_result("已插入主任务执行 [task_id: main-N]…")` 返回，避免被 `whenIdle` 拖死。
+  - 监听 `agent/assistant-stream` 累计文本；在 `agent/turn-stopping` 时把最后一段非空 assistant 文本作为答复：
+    - 更新 task（done/result）、`push({role:'agent'})` 写入 transcript；
+    - `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)` 推给 omni 播报。
+  - 同一主任务可反复追加：不带 `task_id` 的新主任务消息会并入当前仍在进行的 main 任务（`amendments` 数组累积）；带 `task_id` 指向已有主任务也走 `steer`。
+- **独立任务**（message 含「独立执行」）：
+  - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
+  - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。
+- 任务列表状态：`id`（`main-N` / `task-N`）、`kind`、`task`、`amendments`、`status`、`step`、`progress`、时间戳、结果/错误；最多保留 30 条。
+
+## 历史持久化与上下文注入
+
+- 文件：插件目录 `.omni-history.json`（`.gitignore` 忽略）；prefs 在 `.omni-prefs.json`。
+- 写：`push()` 与任务进度/结束时调用 `scheduleHistoryWrite()`（600ms debounce），写临时文件后 `rename` 原子替换（串行化）。
+- 读：插件 `apply()` 时同步加载，裁剪到 400 条 transcript / 30 条 tasks；`taskSeq`、`mainTaskId` 恢复；加载时仍为 `running` 的任务标记为 `error`（「已中断（插件重载或 DSH 重启）」），`pending` 归零、不保留 activation/controller 引用。
+- 注入：`transcriptForInit()` 取最近 20 条有效记录（总长 ≤ 6000 字符），role 映射为可读标签（`user=用户`、`assistant=omni`、`task=用户需求/委派任务`、`agent=后台结果`、`error=错误`），追加为 `session.init.system.segments` 的第二个 text 段。
+- 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、错误（error）、文本输入（user）；麦克风语音本身不做本地转写。
+
+## 声音设置
+
+- `refAudioLang`（`zh` | `en`）：写入 URL query `ref_audio_lang`，选择模型内置音色。
+- `voiceRef`：本地 WAV 路径（校验：≤32MB、RIFF/WAVE、format=1、1 声道、16000Hz、16 位）；通过后 base64 放入 `session.init.tts_prompt_audio`。为空则不发送、行为不变。
+- 两者可通过 `POST /api/omni-fish/v4/voice` 保存到 `.omni-prefs.json`；设置页改动下次 start 生效。
+
+## 面板
+
+- **对话**：orb 状态区 + 最新一条 `assistant` 回复（没有则空态）；整组水平/垂直居中（`.ofish-chat--center` + `.ofish-chat-group`，内容超高时正常滚动）。
+- **消息详情**：任务列表（主/独立、状态、进度、追加数）+ 完整 transcript（role 标签）。
+- **设置**：服务连接（只读 endpoint）、API Key、声音、系统提示词、麦克风与摄像头权限。
+- 底部通话栏（开始/结束通话、摄像头/清晰度、语言切换、错误与重试授权）只在「对话」tab 显示。
+
+## HTTP / WS 路由（Host）
+
+- `GET /api/omni-fish/v4/status`、`/config`、`/browser-url`
+- `POST /api/omni-fish/v4/start`、`/stop`、`/key`、`/voice`、`/system-prompt`、`/open-browser`
+- `WS` upgrade：`/api/omni-fish/v4/audio`（浏览器 ↔ Host 的音频/视频/文字通道）
+
+## 已知限制
+
+- semantic-v5 托管端点是否接受 `tts_prompt_audio` 未实测；默认仅用 `ref_audio_lang` 选音色。
+- 语音输入不落 user 文本；历史注入有 20 条 / 6000 字符上限。
+- 刷新/重启后不会恢复旧 WebSocket 连接，需重新开始通话；上下文靠注入恢复。
+- 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。

@@ -1,0 +1,12 @@
+omni-fish
+Copyright 2026 KonghaYao
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Attribution and third-party notes
+---------------------------------
+- MiniCPM-o 5.5 and MiniCPM-o-Desktop / CPM-o-Desktop are projects of OpenBMB and
+  ModelBest, licensed under Apache-2.0. The semantic-v5 realtime wire dialect used
+  by lib/minicpm-client.js and the task-dispatch design were informed by
+  OpenBMB/CPM-o-Desktop (commit b34d39e): https://github.com/OpenBMB/CPM-o-Desktop
+- icon.svg: original project icon.

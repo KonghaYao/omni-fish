@@ -1,0 +1,38 @@
+# omni-fish
+
+MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后台，自闭合插件。
+
+## 功能
+
+- 右侧面板：**对话**（orb 状态 + 最新一条 omni 回复）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
+- 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
+- `delegate_task` 任务派发：
+  - 主任务（默认）：把需求插话进 DSH 主 agent 当前会话，可增量追加/修改。
+  - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
+  - 带 `task_id` 可向已有任务追加/修改要求。
+  - 主任务异步结果通过 `input.standalone_event`（以「【后台任务结果 <task_id>】」开头）推给 omni 播报。
+- 声音设置：`refAudioLang`（zh / en 内置音色）与可选的 `voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio`）。
+- 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
+- 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
+
+## 使用
+
+1. 本插件作为 DSH bundle 安装并启用后，在会话右侧栏的 `+` / guide 菜单打开 **omni-fish**。
+2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。
+3. 点击「开始视频通话」即可开始实时对话。摄像头在桌面 Electron 壳中通常不可用，需用「在浏览器中打开」。
+
+## 配置（cordis.patch.yml）
+
+- `endpoint`：MiniCPM-o 5.5 实时端点（默认 ModelBest 托管 API）。
+- `refAudioLang`：`'zh' | 'en'`，默认音色语言。
+- `apiKeyRef`：DSH 凭据名，默认 `MINICPM_O_API_KEY`（不存明文）。
+- `video`：是否默认开摄像头，默认 `true`。
+- `voiceRef`：可选参考音频 WAV 路径（16kHz 单声道 PCM16），留空 = 默认音色。
+- 可选：`systemPrompt`、`quality`（`'sd' | 'hd'`）、`tools`、`decodingPolicy`、`init`。
+
+## 限制
+
+- semantic-v5 托管端点是否接受 `tts_prompt_audio` 尚未验证；默认仅通过 `ref_audio_lang` 选择 zh / en 音色。
+- 麦克风语音没有本地转写，历史里的 `user` 角色仅记录文本输入。
+- 历史注入有上限（20 条 / 约 6000 字符）。
+- 需要 DSH 0.2.2+；在 0.2.2-rc.5 上验证。

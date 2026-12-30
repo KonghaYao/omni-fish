@@ -1,0 +1,157 @@
+# omni-fish
+
+> **MiniCPM-o 5.5 全双工全模态前台 × DeepSeek Harness 主 agent 后台** —— 一个自闭合的 DSH（DeepSeek Harness）插件。
+
+omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 DeepSeek Harness 主 agent 上。你在右侧面板用麦克风/摄像头和 omni 对话；需要真正动手的任务，omni 通过 `delegate_task` 交给 DSH 主 agent（及其 subagent）执行，结果再回传回来由 omni 播报。
+
+## 特性
+
+- **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
+- **主任务 / 独立任务两种委派**
+  - 默认（主任务）：`delegate_task` 把需求「插话」进 DSH 主 agent 当前会话执行，可随时增量追加要求。
+  - 独立任务：在 `message` 里写明「**独立执行**」，会调起主 agent 的一个 **subagent** 独立运行；可同时开多个。
+  - 带 `task_id` 再次调用即可把**追加/修改词**加到已有任务上。
+- **异步结果回传**：主任务受理即返回 `已插入主任务执行 [task_id: …]`；主 agent 产出答复后，通过 `input.standalone_event` 以「【后台任务结果 <task_id>】」推给 omni 播报，同时写入 transcript。
+- **可选择声音**：设置页可切换 `refAudioLang`（`zh` / `en` 预设音色），也可配置 `voiceRef`（16kHz 单声道 PCM16 WAV 参考音频，作为 `session.init.tts_prompt_audio` 发送）。
+- **长时记忆**：对话历史持久化到插件目录的 `.omni-history.json`（transcript + 任务，刷新/重载/重启后恢复），新会话启动时把最近历史注入 `session.init.system.segments` 以维持上下文连贯。
+- **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
+- **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
+- **纯 JS，无原生依赖**：只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
+
+## 架构与数据流
+
+```mermaid
+flowchart LR
+  subgraph Browser["浏览器右侧面板 (client.js)"]
+    Mic["麦克风 PCM16 16k"] --> AudioWS
+    Cam["摄像头 1fps JPEG"] --> AudioWS
+    AudioWS["WebSocket /api/omni-fish/v4/audio"] --> Play["WebAudio 播放 24kHz"]
+  end
+
+  AudioWS <-->|音频 / 视频 / 文字 / 工具结果| Host["Host 插件 (index.js)"]
+  Host <-->|semantic-v5 WebSocket| Omni["MiniCPM-o 5.5 Realtime API"]
+
+  Omni -->|"response.tool_call.done (delegate_task)"| Host
+  Host -->|"主任务: agent.steer / 独立任务: subagents.startActivation"| Bridge["lib/dsh-bridge.js"]
+  Bridge --> Agent["DSH 主窗口 agent / subagent"]
+  Agent -->|"最终答复"| Host
+  Host -->|"input.tool_result / input.standalone_event"| Omni
+  Omni -->|"response.spoken.delta (PCM 24k)"| Host
+  Host -->|"transcript + tasks"| Client["client.js 面板"]
+
+  Host <-->|读写| History[".omni-history.json / .omni-prefs.json"]
+  Host -->|"HTTP routes /api/omni-fish/v4/*"| Client
+```
+
+**委派流程**
+
+1. 浏览器面板通过 `POST /api/omni-fish/v4/start` 启动会话，Host 连上 MiniCPM-o 5.5 实时 WebSocket。
+2. 说话/看画面 → Host 上行音频与视频帧；omni 的语音与转写下行播报。
+3. omni 认为需要外部执行时调用 `delegate_task`：
+   - 主任务：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，tool_result 立刻返回 `[task_id: main-N]`；主 agent 在 `agent/turn-stopping` 时把最终答复转成 `input.standalone_event`（「【后台任务结果 …】」）推给 omni。
+   - 独立任务：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
+4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
+
+## 安装
+
+**前置条件**
+
+- DeepSeek Harness（DSH）桌面端 / Web 端，**0.2.2+**（在 0.2.2-rc.5 上验证）。
+- MiniCPM-o 5.5 实时端点（默认指向 ModelBest 托管 API：`wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5`）。
+- 一个 MiniCPM-o API Key（在设置页保存，或通过 DSH 凭据引用传入）。
+
+**作为 DSH plugin bundle 安装**
+
+1. 在 DSH 的 **Plugins → Add plugin** 里选择本地目录（本仓库根目录），或者：
+   ```bash
+   dsh plugin --profile <your-profile> add /path/to/omni-fish
+   ```
+2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
+3. 打开某个会话，在右侧栏的 `+` / guide 菜单中打开 **omni-fish** 面板（标签页会出现在右侧 side app tabs 中）。
+
+> 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
+
+## 配置
+
+### `cordis.patch.yml`（bundle 默认值）
+
+```yaml
+- insert:
+    - id: omni-fish
+      name: '@konghaoyao/omni-fish'
+      config:
+        endpoint: 'wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5'
+        refAudioLang: 'zh'          # 'zh' | 'en'，内置参考音色（URL query ref_audio_lang）
+        apiKeyRef: 'MINICPM_O_API_KEY'  # DSH 凭据名（不是明文 key）
+        video: true                 # 摄像头默认打开
+        voiceRef: ''                # 可选：参考音频 WAV 路径（16kHz 单声道 PCM16）
+```
+
+可选字段（Host 读取）：`systemPrompt`（默认系统提示词）、`quality`（`'sd'` | `'hd'`，摄像头帧质量）、`tools`（默认 `true`）、`decodingPolicy`（默认 `raise_protocol_error`）、`init`（对象：整段覆盖 `session.init` payload）。
+
+### 设置页（面板内）
+
+- **服务连接**：只读显示当前 endpoint。
+- **API Key**：输入后保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
+- **声音**：`refAudioLang`（中文 / English）+ 可选的 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16）；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。
+- **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
+- **麦克风与摄像头权限**：默认开启声音和视频录制；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。
+- 桌面 App（Electron 壳）通常仅允许麦克风；摄像头可通过「在浏览器中打开（启用摄像头）」在浏览器 Web GUI 中启用。
+
+### 本地持久化文件（都在插件目录，已加入 `.gitignore`）
+
+- `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。
+- `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef }`。
+- 历史注入上限：最近 **20 条** / 约 **6000 字符**（超出会截断）。
+
+## 使用
+
+1. 打开右侧栏 **omni-fish** 面板。
+2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
+3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
+4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
+5. 在「**对话**」tab 只看 omni 最新一条回复（居中显示）；完整 transcript 与**任务列表**在「**消息详情**」tab。
+6. 任务有两种模式：
+   - **主任务**（默认）：在对话里直接提出需求即可，多次提出会作为追加/修改词进入同一主任务；主 agent 完成后结果以 `【后台任务结果 <task_id>】` 推回给 omni。
+   - **独立任务**：要求 omni「…，独立执行」——它会调用主 agent 的 subagent 并行处理；之后可用 `task_id` 追加要求。
+7. 刷新/重载/重启后：历史仍在；再次开始通话时，新会话会带上此前对话历史，上下文连贯。
+
+## 目录结构
+
+```
+omni-fish/
+├─ index.js                 # Host 插件：MiniCPM 客户端、任务、历史、HTTP 路由
+├─ client.js                # 右侧面板（对话 / 消息详情 / 设置）
+├─ lib/
+│  ├─ minicpm-client.js     # semantic-v5 实时协议最小 WebSocket 客户端
+│  └─ dsh-bridge.js         # 进程内 DSH agent 桥（steer / watch / 子 agent）
+├─ cordis.patch.yml         # bundle patch：单个 host row
+├─ locale/{en,zh}.json      # 插件管理器显示信息
+├─ docs/
+│  ├─ DETAIL.md             # 插件详情页文档
+│  └─ DESIGN.md             # 架构与协议设计说明
+├─ icon.svg
+├─ package.json
+├─ LICENSE                  # Apache-2.0
+├─ NOTICE
+└─ README.md
+```
+
+## 已知限制
+
+- **semantic-v5 的换声音**：托管端点按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；`voiceRef` → `session.init.tts_prompt_audio` 是否被托管端点接受**尚未验证**（官方协议支持该字段，但 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频）。若端点不接受，保持 `voiceRef` 为空即可回到默认音色。
+- **语音输入没有本地转写**：只有通过文本输入的内容会以 `role: user` 写入历史；麦克风语音本身不落文字（历史里的内容来自 omni 的发言转写、任务文本与 agent 结果）。
+- **历史注入上限**：20 条 / 6000 字符；旧对话会被截断，不保证无限上下文。
+- **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。
+- **权限**：浏览器/系统需允许麦克风与摄像头；Electron 桌面壳可能只能麦克风，摄像头需用浏览器 Web GUI。
+- 需要 DSH 0.2.2+；构建与接口基于该版本验证。
+
+## 致谢 / 参考
+
+- [MiniCPM-o 5.5](https://github.com/OpenBMB/MiniCPM-o)（OpenBMB / ModelBest）——实时全双工全模态模型与协议。
+- [CPM-o-Desktop](https://github.com/OpenBMB/CPM-o-Desktop)（Apache-2.0，commit `b34d39e`）——`semantic-v5` 实时协议的 `o5-adapter` 实现参考。
+- DeepSeek Harness（DSH）插件与 Agent API。
+
+## License
+
+[Apache-2.0](LICENSE) © 2026 KonghaYao. 详见 [NOTICE](NOTICE)。
