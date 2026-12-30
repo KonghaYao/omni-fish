@@ -63,7 +63,27 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary,#1f2329);
   font-size: 13px;
 }
+.ofish-root { position: relative; }
 .ofish-root button, .ofish-root input { font-family: inherit; }
+
+/* ---------- 左下角摄像头预览（仅视频模式） ---------- */
+.ofish-cam-preview {
+  position: absolute; left: 12px; bottom: 12px; width: 132px; aspect-ratio: 4 / 3;
+  border-radius: 12px; overflow: hidden; z-index: 30; pointer-events: none;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: rgba(0,0,0,.55);
+  box-shadow: 0 4px 14px rgba(31,35,41,.22);
+}
+.ofish-cam-preview.is-raised { bottom: 150px; }
+.ofish-cam-video {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  transform: scaleX(-1); background: #000;
+}
+.ofish-cam-label {
+  position: absolute; left: 6px; top: 5px; padding: 1px 5px; border-radius: 5px;
+  font-size: 9px; font-weight: 700; letter-spacing: .4px; line-height: 1.5;
+  color: #fff; background: rgba(0,0,0,.42);
+}
 .ofish-root button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 2px; }
 .ofish-scroll { scrollbar-width: thin; scrollbar-color: rgba(111,91,255,.25) transparent; }
 .ofish-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -694,11 +714,15 @@ window.__ModuleLoader__.load({
 
       // ---- 音视频（麦克风/摄像头/播放） ----
       const [avError, setAvError] = useState(null);
+      const [cameraOn, setCameraOn] = useState(false);
+      const [bottomBarH, setBottomBarH] = useState(0);
+      const bottomBarRef = useRef(null);
       const wsRef = useRef(null);
       const wsPendingRef = useRef(false);
       const audioGenRef = useRef(0);
       const micRef = useRef(null);
       const camRef = useRef(null);
+      const camPreviewRef = useRef(null);
       const playRef = useRef(null);
       const msgListRef = useRef(null);
       const qualityRef = useRef(quality);
@@ -818,6 +842,7 @@ window.__ModuleLoader__.load({
         try { m.stream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
       };
       const stopCamera = () => {
+        setCameraOn(false);
         const c = camRef.current;
         if (!c) return;
         camRef.current = null;
@@ -864,7 +889,9 @@ window.__ModuleLoader__.load({
           };
           const timer = setInterval(sendFrame, 1000);
           camRef.current = { stream, video: videoEl, canvas, timer };
+          setCameraOn(true);
         } catch (error) {
+          setCameraOn(false);
           setAvError(describeAvError('camera', error));
         }
       };
@@ -997,6 +1024,19 @@ window.__ModuleLoader__.load({
         if (status.connected && video) void startCamera();
         else stopCamera();
       }, [status.connected, video]);
+
+      // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
+      useEffect(() => {
+        const v = camPreviewRef.current;
+        const c = camRef.current;
+        if (!v || !c) return undefined;
+        try {
+          v.srcObject = c.stream;
+          const p = v.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch { /* 忽略 */ }
+        return () => { try { v.srcObject = null; } catch { /* 忽略 */ } };
+      }, [cameraOn]);
 
       // 卸载清理
       useEffect(() => () => {
@@ -1353,7 +1393,7 @@ window.__ModuleLoader__.load({
         ),
       );
 
-      const bottomBar = tab === 'chat' ? h('div', { className: 'ofish-bottom' },
+      const bottomBar = tab === 'chat' ? h('div', { className: 'ofish-bottom', ref: bottomBarRef },
         lastError ? h('div', { className: 'ofish-error' },
           iconAlert(14),
           h('span', null, String(lastError)),
@@ -1386,13 +1426,35 @@ window.__ModuleLoader__.load({
         ),
       ) : null;
 
+      // 底部通话栏高度（含错误提示行），摄像头小窗在『对话』tab 中要抬到它上方
+      useEffect(() => {
+        const el = bottomBarRef.current;
+        if (!el) { setBottomBarH(0); return undefined; }
+        const update = () => setBottomBarH(Math.ceil(el.getBoundingClientRect().height));
+        update();
+        let ro = null;
+        if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(update); ro.observe(el); }
+        return () => { if (ro) ro.disconnect(); };
+      }, [tab]);
+      const previewBottom = tab === 'chat' ? (bottomBarH > 0 ? bottomBarH + 12 : 150) : 12;
+
       return h('div', {
         className: 'ofish-root',
         style: {
           display: 'flex', flexDirection: 'column', flex: 1,
           height: '100%', minHeight: 0, overflow: 'hidden',
         },
-      }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar);
+      }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar,
+        cameraOn ? h('div', {
+          className: 'ofish-cam-preview' + (tab === 'chat' ? ' is-raised' : ''),
+          style: { bottom: previewBottom + 'px' },
+        },
+          h('video', {
+            ref: camPreviewRef, className: 'ofish-cam-video',
+            autoPlay: true, muted: true, playsInline: true,
+          }),
+          h('span', { className: 'ofish-cam-label' }, 'PREVIEW'),
+        ) : null);
     }
 
     function OmniFishTitle() {

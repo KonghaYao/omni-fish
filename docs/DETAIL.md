@@ -6,6 +6,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 
 - 右侧面板：**对话**（orb 状态 + 最新一条 omni 回复）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
+- 摄像头预览：开启摄像头时，面板左下角显示镜像预览小窗（4:3，PREVIEW）；在「对话」tab 中根据底部通话栏高度自动上移避让，不遮挡通话按钮。
 - `delegate_task` 任务派发：
   - 主任务（默认）：把需求插话进 DSH 主 agent 当前会话，可增量追加/修改。
   - 独立任务：message 里写「独立执行」时，调起主 agent 的 subagent 独立执行；可同时多个。
