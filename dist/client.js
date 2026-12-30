@@ -3242,20 +3242,28 @@ void main() {
             const latestUserKey = latestUserUtterance
                 ? `${String(latestUserUtterance.ts ?? '')}:${String(latestUserUtterance.role ?? '')}:${latestUserText}`
                 : '';
-            // 一行用户/委派字幕：出现后 4 秒自动消失；不因助手的回复而刷新，避免旧文本反复闪现。
+            // 一行用户/委派字幕：新用户文本出现时更新；之后 4 秒没有新的对话动态（含回应）就消失。
+            const latestTranscriptTs = transcript.reduce((max, m) => {
+                const ts = Number(m && m.ts);
+                return Number.isFinite(ts) ? Math.max(max, ts) : max;
+            }, 0);
             useEffect(() => {
                 if (!latestUserKey || latestUserText === '') {
                     userLineShownRef.current = '';
                     setUserLine(null);
-                    return undefined;
+                    return;
                 }
                 if (userLineShownRef.current === latestUserKey)
-                    return undefined;
+                    return;
                 userLineShownRef.current = latestUserKey;
                 setUserLine({ role: latestUserRole, label: latestUserLabel, text: latestUserText });
+            }, [latestUserKey, latestUserLabel, latestUserText, latestUserRole]);
+            useEffect(() => {
+                if (!userLine)
+                    return undefined;
                 const timer = setTimeout(() => setUserLine(null), USER_LINE_MS);
                 return () => clearTimeout(timer);
-            }, [latestUserKey, latestUserLabel, latestUserText, latestUserRole]);
+            }, [userLine, latestTranscriptTs]);
             const sessionTitle = sessionInfo.id ? sessionInfo.title || sessionInfo.id : '';
             const sessionSubtitle = sessionInfo.phase !== 'ready' ? '正在加载会话…' : sessionInfo.id ? '会话 · ' + sessionTitle : '没有活动会话';
             const sessionHint = activePanelId !== null
