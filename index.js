@@ -143,15 +143,100 @@ export function apply(ctx, config = {}) {
     }, null, 2), 'utf8');
   };
 
+  // ---- 委派 / transcript 去重辅助 ----
+  const normalizeMessage = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const DEDUPE_RECENT_MS = 5000;
+  const DEDUPE_TRANSCRIPT_ROLES = new Set(['agent', 'task', 'assistant']);
+
+  const taskMatchesMessage = (entry, normalized) => {
+    if (!entry || normalized === '') return false;
+    if (normalizeMessage(entry.task) === normalized) return true;
+    return Array.isArray(entry.amendments)
+      && entry.amendments.some((a) => normalizeMessage(a) === normalized);
+  };
+
+  const isDuplicateTranscriptEntry = (prev, next, windowMs) => {
+    if (!prev || !next) return false;
+    if (prev.role !== next.role || prev.text !== next.text) return false;
+    const a = Number(prev.ts);
+    const b = Number(next.ts);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    return a === b || Math.abs(b - a) < windowMs;
+  };
+
+  const dedupeTranscriptList = (list, windowMs) => {
+    const out = [];
+    for (const m of list) {
+      if (!m || typeof m !== 'object') continue;
+      const prev = out[out.length - 1];
+      if (DEDUPE_TRANSCRIPT_ROLES.has(m.role) && isDuplicateTranscriptEntry(prev, m, windowMs)) continue;
+      out.push(m);
+    }
+    return out;
+  };
+
+  const dedupeAmendments = (task, amendments) => {
+    const seen = new Set();
+    const base = normalizeMessage(task);
+    if (base !== '') seen.add(base);
+    const out = [];
+    for (const a of amendments) {
+      const normalized = normalizeMessage(a);
+      if (normalized === '' || seen.has(normalized)) continue;
+      seen.add(normalized);
+      out.push(a);
+    }
+    return out;
+  };
+
+  /**
+   * 判断一次 delegate_task 是否是对已有任务的重复委派。
+   * 返回命中的 task entry（或 { id }），未命中返回 null。
+   */
+  const findDuplicateDelegation = ({ tasks, mainTaskId, message, standalone, refId, now, recentDelegations, findTask }) => {
+    let duplicate = null;
+    // 指定了 task_id：目标任务仍在进行中且 message 与 task/amendments 完全相同
+    if (refId !== '') {
+      const target = findTask(refId);
+      if (target && (target.status === 'running' || (target.pending || 0) > 0) && taskMatchesMessage(target, message)) duplicate = target;
+    }
+    // 独立任务：已有运行中的独立任务处理完全相同的 message，复用它而不是再开 subagent
+    if (!duplicate && standalone) {
+      duplicate = tasks.find((t) => t.kind === 'standalone'
+        && (t.status === 'running' || (t.pending || 0) > 0)
+        && taskMatchesMessage(t, message)) || null;
+    }
+    // 主任务：当前主任务仍在进行中且 message 与 task/amendments 完全相同
+    if (!duplicate && !standalone) {
+      const current = mainTaskId ? tasks.find((t) => t.id === mainTaskId) : null;
+      if (current && (current.status === 'running' || (current.pending || 0) > 0) && taskMatchesMessage(current, message)) duplicate = current;
+    }
+    // 防抖：最近 5 秒内刚处理过的同一 message（即便任务刚结束、finishedAt 在 5s 内）
+    if (!duplicate) {
+      duplicate = tasks.find((t) => typeof t.finishedAt === 'number'
+        && now - t.finishedAt <= DEDUPE_RECENT_MS
+        && (t.status === 'done' || t.status === 'error')
+        && taskMatchesMessage(t, message)) || null;
+    }
+    if (!duplicate && Array.isArray(recentDelegations)) {
+      const recent = recentDelegations.find((r) => r.message === message && now - r.ts <= DEDUPE_RECENT_MS);
+      if (recent) duplicate = tasks.find((t) => t.id === recent.taskId) || { id: recent.taskId };
+    }
+    return duplicate;
+  };
+
+  let historyCleaned = false;
   const state = { status: 'idle', connected: false, transcript: [], tasks: [], lastError: null, inflight: 0, taskSeq: 0, mainTaskId: null };
   try {
     const savedHistory = JSON.parse(readFileSync(HISTORY_PATH, 'utf8'));
     if (savedHistory && typeof savedHistory === 'object') {
       if (Array.isArray(savedHistory.transcript)) {
-        state.transcript = savedHistory.transcript
+        const loaded = savedHistory.transcript
           .filter((m) => m && typeof m === 'object' && typeof m.role === 'string' && typeof m.text === 'string')
-          .slice(-HISTORY_TRANSCRIPT_LIMIT)
           .map((m) => ({ ...m }));
+        const cleaned = dedupeTranscriptList(loaded, 1000);
+        if (cleaned.length !== loaded.length) historyCleaned = true;
+        state.transcript = cleaned.slice(-HISTORY_TRANSCRIPT_LIMIT);
       }
       if (Array.isArray(savedHistory.tasks)) {
         state.tasks = savedHistory.tasks
@@ -159,9 +244,12 @@ export function apply(ctx, config = {}) {
           .slice(-HISTORY_TASK_LIMIT)
           .map((t) => {
             const interrupted = t.status === 'running';
+            const rawAmendments = Array.isArray(t.amendments) ? t.amendments.slice() : [];
+            const amendments = dedupeAmendments(t.task, rawAmendments);
+            if (amendments.length !== rawAmendments.length) historyCleaned = true;
             return {
               ...t,
-              amendments: Array.isArray(t.amendments) ? t.amendments.slice() : [],
+              amendments,
               pending: 0,
               activation: null,
               controller: null,
@@ -226,6 +314,9 @@ export function apply(ctx, config = {}) {
     }, 600);
     if (typeof historyTimer.unref === 'function') historyTimer.unref();
   };
+
+  // 加载时清掉了旧的重复条目：尽快落盘，刷新后的 /status 与文件保持一致
+  if (historyCleaned) scheduleHistoryWrite();
 
   // ---- 浏览器 ⇄ host 音视频通道 ----
   const audioClients = new Set();
@@ -317,6 +408,11 @@ export function apply(ctx, config = {}) {
   };
 
   const push = (entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const prev = state.transcript[state.transcript.length - 1];
+    // 防御性去重：相邻同 role、同文本、时间差很小（同 ts 或 <1.5s）的重复条目不写入。
+    // user 消息不拦（用户可能真的连说两遍相同的话）。
+    if (DEDUPE_TRANSCRIPT_ROLES.has(entry.role) && isDuplicateTranscriptEntry(prev, entry, 1500)) return;
     state.transcript.push(entry);
     if (state.transcript.length > HISTORY_TRANSCRIPT_LIMIT) state.transcript.splice(0, state.transcript.length - HISTORY_TRANSCRIPT_LIMIT);
     scheduleHistoryWrite();
@@ -412,12 +508,39 @@ export function apply(ctx, config = {}) {
     return mainWatch;
   };
 
+  // 最近受理过的委派消息：防抖窗口内同一 message 重复触发直接去重
+  const recentDelegations = [];
+  const recordRecentDelegation = (message, taskId) => {
+    const now = Date.now();
+    recentDelegations.push({ message, taskId, ts: now });
+    while (recentDelegations.length > 0 && now - recentDelegations[0].ts > DEDUPE_RECENT_MS * 4) recentDelegations.shift();
+    if (recentDelegations.length > 64) recentDelegations.splice(0, recentDelegations.length - 64);
+  };
+
   const handleDelegateTask = async (ev) => {
     let args = {};
     try { args = JSON.parse(ev.arguments); } catch { /* 忽略非 JSON */ }
-    const message = typeof args.message === 'string' ? args.message.trim() : '';
+    const message = typeof args.message === 'string' ? normalizeMessage(args.message) : '';
     const standalone = message.includes('独立执行');
     const refId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+
+    // ---- 委派去重（放在 inflight / status 变更之前，命中后直接返回） ----
+    if (message !== '') {
+      const duplicate = findDuplicateDelegation({
+        tasks: state.tasks,
+        mainTaskId: state.mainTaskId,
+        message,
+        standalone,
+        refId,
+        now: Date.now(),
+        recentDelegations,
+        findTask,
+      });
+      if (duplicate) {
+        client?.sendToolResult(ev.toolCallId, `重复委派已忽略：相同请求已在任务 [task_id: ${duplicate.id}] 中处理，未重复执行`);
+        return;
+      }
+    }
 
     state.inflight = (state.inflight || 0) + 1;
     state.status = 'running-agent';
@@ -447,7 +570,10 @@ export function apply(ctx, config = {}) {
         }
       }
 
-      if (!created) entry.amendments.push(message);
+      if (!created) {
+        if (!taskMatchesMessage(entry, message)) entry.amendments.push(message);
+      }
+      recordRecentDelegation(message, entry.id);
 
       // ===== 主任务：插话进主 agent 后立刻给 omni 返回受理结果；最终答复由 ensureMainWatch 的
       // turn-stopping 监听异步交付（sendStandalone + transcript role: 'agent'）。 =====
