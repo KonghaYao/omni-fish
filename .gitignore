@@ -3,3 +3,4 @@ node_modules/
 .omni-prefs.json
 *.tmp
 .DS_Store
+.omni-memory.json

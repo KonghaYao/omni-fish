@@ -12,6 +12,17 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { MiniCpmClient, loadWsModule } from './lib/minicpm-client.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
+import {
+  MEMORY_INJECT_MAX_CHARS,
+  MEMORY_INJECT_MAX_ITEMS,
+  MEMORY_THROTTLE_MS,
+  MEMORY_TIMEOUT_MS,
+  TRANSCRIPT_ROLE_LABELS,
+  buildCompactionPrompt,
+  buildMemorySegment,
+  formatRecentTranscript,
+  selectCompactionCandidates,
+} from './lib/memory.js';
 
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents'];
@@ -19,6 +30,7 @@ export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agen
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PREFS_PATH = join(HERE, '.omni-prefs.json');
 const HISTORY_PATH = join(HERE, '.omni-history.json');
+const MEMORY_PATH = join(HERE, '.omni-memory.json');
 const HISTORY_TRANSCRIPT_LIMIT = 400;
 const HISTORY_TASK_LIMIT = 30;
 
@@ -270,6 +282,21 @@ export function apply(ctx, config = {}) {
       if (typeof savedHistory.mainTaskId === 'string') state.mainTaskId = savedHistory.mainTaskId;
     }
   } catch { /* 首次启动或历史损坏：忽略，等待写入新历史 */ }
+
+  // ---- 长期记忆（compact）：旧对话整体压缩成一段不断被改写的记忆 ----
+  const memory = { compact: '', compactedThrough: 0, updatedAt: 0 };
+  try {
+    const savedMemory = JSON.parse(readFileSync(MEMORY_PATH, 'utf8'));
+    if (savedMemory && typeof savedMemory === 'object') {
+      if (typeof savedMemory.compact === 'string') memory.compact = savedMemory.compact;
+      if (typeof savedMemory.compactedThrough === 'number' && Number.isFinite(savedMemory.compactedThrough)) {
+        memory.compactedThrough = savedMemory.compactedThrough;
+      }
+      if (typeof savedMemory.updatedAt === 'number' && Number.isFinite(savedMemory.updatedAt)) {
+        memory.updatedAt = savedMemory.updatedAt;
+      }
+    }
+  } catch { /* 无长期记忆或解析失败：从空开始 */ }
   const bridge = createDshBridge(ctx);
   let client = null;
   let audioUnits = 0;
@@ -353,39 +380,28 @@ export function apply(ctx, config = {}) {
     return url;
   };
 
-  const HISTORY_INJECT_MAX_ITEMS = 20;
-  const HISTORY_INJECT_MAX_CHARS = 6000;
-  const HISTORY_ROLE_LABELS = { user: '用户', assistant: 'omni', task: '用户需求/委派任务', agent: '后台结果', error: '错误' };
+  const HISTORY_INJECT_MAX_ITEMS = MEMORY_INJECT_MAX_ITEMS;
+  const HISTORY_INJECT_MAX_CHARS = MEMORY_INJECT_MAX_CHARS;
+  const HISTORY_ROLE_LABELS = TRANSCRIPT_ROLE_LABELS;
 
-  /** 把已有对话历史转成可注入 session.init system.segments 的文本（最近 N 条，字符上限）。 */
-  const transcriptForInit = () => {
-    const entries = state.transcript.filter((m) => m && typeof m.text === 'string' && m.text.trim() !== '');
-    const lines = [];
-    let chars = 0;
-    for (let i = entries.length - 1; i >= 0 && lines.length < HISTORY_INJECT_MAX_ITEMS; i--) {
-      const m = entries[i];
-      const label = HISTORY_ROLE_LABELS[m.role] || m.role || '消息';
-      const text = String(m.text).trim();
-      const line = `[${label}] ${text}`;
-      if (chars + line.length + 1 > HISTORY_INJECT_MAX_CHARS) {
-        if (lines.length === 0) {
-          // 单条超长：截断到上限内，保证至少有最近一条上下文
-          const clipped = line.slice(0, HISTORY_INJECT_MAX_CHARS);
-          lines.unshift(clipped);
-          chars += clipped.length + 1;
-        }
-        break;
-      }
-      lines.unshift(line);
-      chars += line.length + 1;
-    }
-    if (lines.length === 0) return '';
-    return '以下是本对话此前的记录（按时间顺序），请据此保持上下文连贯：\n' + lines.join('\n');
-  };
+  /**
+   * 把已有对话历史转成可注入 session.init system.segments 的文本。
+   * 已有长期记忆时，只取 `ts > compactedThrough` 的未压缩对话，避免与长期记忆重复；
+   * 没有长期记忆时保持原来的「最近 N 条 / 字符上限」行为。
+   */
+  const transcriptForInit = () => formatRecentTranscript(state.transcript, {
+    compactedThrough: memory.compactedThrough,
+    useCutoff: memory.compact.trim() !== '',
+    maxItems: HISTORY_INJECT_MAX_ITEMS,
+    maxChars: HISTORY_INJECT_MAX_CHARS,
+    roleLabels: HISTORY_ROLE_LABELS,
+  });
 
   const buildInit = (opts) => {
     if (config.init !== undefined && config.init !== null && typeof config.init === 'object') return config.init;
     const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
+    const memorySegment = buildMemorySegment(memory.compact);
+    if (memorySegment !== '') segments.push({ kind: 'text', text: memorySegment });
     const historyText = transcriptForInit();
     if (historyText !== '') segments.push({ kind: 'text', text: historyText });
     const init = {
@@ -453,6 +469,101 @@ export function apply(ctx, config = {}) {
     return '';
   };
 
+  // ---- 长期记忆（compact）：把变旧的对话整体压成一段会不断被改写的记忆 ----
+  let memoryCompacting = false;
+  let memoryLastAttemptAt = 0;
+  let memoryCompactTimer = null;
+  let memoryCompactionCount = 0;
+
+  const memorySnapshot = () => ({
+    compact: memory.compact,
+    compactedThrough: memory.compactedThrough,
+    updatedAt: memory.updatedAt,
+  });
+
+  const writeMemoryFile = async () => {
+    try {
+      const tmp = MEMORY_PATH + '.' + process.pid + '.tmp';
+      await writeFile(tmp, JSON.stringify(memorySnapshot(), null, 2), 'utf8');
+      await rename(tmp, MEMORY_PATH);
+    } catch (error) {
+      console.warn('omni-fish: 长期记忆写入失败', error);
+    }
+  };
+
+  /**
+   * 跑一次「整体改写」：旧 compact + 本轮变旧的对话 → 新的完整 compact。
+   * 成功后写 .omni-memory.json 并推进 compactedThrough；失败保留旧记忆、不抛错。
+   * 用主 agent 的 subagent（label: omni-memory-compact）执行总结，60s 超时。
+   */
+  const runMemoryCompaction = async ({ force = false, sessionId: sid } = {}) => {
+    if (memoryCompacting) return { ok: true, compacted: false, reason: 'in-flight' };
+    const now = Date.now();
+    if (!force && memoryLastAttemptAt > 0 && now - memoryLastAttemptAt < MEMORY_THROTTLE_MS) {
+      return { ok: true, compacted: false, reason: 'throttled' };
+    }
+    const selected = selectCompactionCandidates(state.transcript, {
+      compactedThrough: memory.compactedThrough,
+    });
+    if (selected === null) return { ok: true, compacted: false, reason: 'not-enough' };
+
+    const mainAgent = bridge.pickMainAgent(typeof sid === 'string' && sid !== '' ? sid : activeSessionId);
+    if (!mainAgent) return { ok: true, compacted: false, reason: 'no-main-agent' };
+    const subagents = getSubagents();
+    if (!subagents || typeof subagents.startActivation !== 'function') {
+      return { ok: true, compacted: false, reason: 'no-subagents' };
+    }
+
+    memoryCompacting = true;
+    memoryLastAttemptAt = now;
+    const controller = new AbortController();
+    let timer = null;
+    try {
+      const prompt = buildCompactionPrompt({ previousCompact: memory.compact, entries: selected.candidates });
+      const run = await subagents.startActivation({
+        provider: pickSubagentProvider(subagents),
+        label: 'omni-memory-compact',
+        prompt: [{ type: 'text', text: prompt }],
+        parent: mainAgent,
+        signal: controller.signal,
+        delivery: 'caller',
+      });
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { controller.abort(); } catch { /* 忽略 */ }
+          reject(new Error('长期记忆压缩超时'));
+        }, MEMORY_TIMEOUT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+      const result = await Promise.race([run.result, timeout]);
+      const text = String(subagentOutputText(result) ?? '').trim();
+      if (text === '') throw new Error('压缩结果为空');
+      memory.compact = text;
+      memory.compactedThrough = Math.max(memory.compactedThrough, selected.nextThrough);
+      memory.updatedAt = Date.now();
+      memoryCompactionCount += 1;
+      await writeMemoryFile();
+      try { if (run && typeof run.dispose === 'function') await run.dispose(); } catch { /* 忽略 */ }
+      return { ok: true, compacted: true, compact: memory.compact, compactedThrough: memory.compactedThrough };
+    } catch (error) {
+      console.warn('omni-fish: 长期记忆压缩失败', error);
+      return { ok: false, compacted: false, error: String(error?.message ?? error) };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      memoryCompacting = false;
+    }
+  };
+
+  /** 触发后台压缩的入口：延迟 1.5s 合并多次触发；真正的节流/并发保护在 runMemoryCompaction 里。 */
+  const scheduleMemoryCompaction = (opts = {}) => {
+    if (memoryCompactTimer !== null) return;
+    memoryCompactTimer = setTimeout(() => {
+      memoryCompactTimer = null;
+      void runMemoryCompaction(opts);
+    }, 1500);
+    if (typeof memoryCompactTimer.unref === 'function') memoryCompactTimer.unref();
+  };
+
   const newTaskEntry = (kind, message) => {
     state.taskSeq = (state.taskSeq || 0) + 1;
     const entry = {
@@ -491,6 +602,7 @@ export function apply(ctx, config = {}) {
     push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
     try { client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
     scheduleHistoryWrite();
+    scheduleMemoryCompaction({ sessionId: activeSessionId });
     return true;
   };
 
@@ -685,6 +797,7 @@ export function apply(ctx, config = {}) {
       client?.sendToolResult(ev.toolCallId, (resultText || '(无返回文本)') + suffix);
       push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now(), taskId: entry?.id });
     }
+    scheduleMemoryCompaction({ sessionId: activeSessionId });
   };
 
   const onEvent = async (ev) => {
@@ -710,8 +823,13 @@ export function apply(ctx, config = {}) {
   const onSession = (ev) => {
     if (ev.type === 'created') { state.connected = true; state.status = 'listening'; }
     else if (ev.type === 'queue') { state.status = 'queue'; }
-    else if (ev.type === 'closed') { state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ev.reason ?? ''; }
-    else if (ev.type === 'error') { state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ''; }
+    else if (ev.type === 'closed') {
+      state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ev.reason ?? '';
+      scheduleMemoryCompaction({ sessionId: activeSessionId });
+    } else if (ev.type === 'error') {
+      state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? '';
+      scheduleMemoryCompaction({ sessionId: activeSessionId });
+    }
   };
 
   const start = async (opts) => {
@@ -859,6 +977,14 @@ export function apply(ctx, config = {}) {
         status: t.status, step: t.step, progress: t.progress,
         startedAt: t.startedAt, finishedAt: t.finishedAt, error: t.error, result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
       })), lastError: state.lastError, audioUnits, sessionId: activeSessionId,
+      memory: {
+        compacted: memory.compact.trim() !== '',
+        compactChars: memory.compact.length,
+        compactedThrough: memory.compactedThrough,
+        updatedAt: memory.updatedAt || null,
+        compactions: memoryCompactionCount,
+        compacting: memoryCompacting,
+      },
     }),
   });
 
@@ -895,7 +1021,26 @@ export function apply(ctx, config = {}) {
 
   register({
     kind: 'exact', path: '/api/omni-fish/v4/stop',
-    handler: async (_req, res) => { stop(); sendJson(res, { ok: true }); },
+    handler: async (_req, res) => {
+      const sid = activeSessionId;
+      stop();
+      scheduleMemoryCompaction({ sessionId: sid });
+      sendJson(res, { ok: true });
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/compact',
+    handler: async (req, res) => {
+      const body = await readJson(req);
+      const result = await runMemoryCompaction({ force: body.force === true, sessionId: activeSessionId });
+      sendJson(res, {
+        ...result,
+        compact: memory.compact,
+        compactedThrough: memory.compactedThrough,
+        updatedAt: memory.updatedAt || null,
+      });
+    },
   });
 
   register({

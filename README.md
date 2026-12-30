@@ -14,7 +14,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
   - 带 `task_id` 再次调用即可把**追加/修改词**加到已有任务上。
 - **异步结果回传**：主任务受理即返回 `已插入主任务执行 [task_id: …]`；主 agent 产出答复后，通过 `input.standalone_event` 以「【后台任务结果 <task_id>】」推给 omni 播报，同时写入 transcript。
 - **可选择声音**：设置页可切换 `refAudioLang`（`zh` / `en` 预设音色），也可配置 `voiceRef`（16kHz 单声道 PCM16 WAV 参考音频，作为 `session.init.tts_prompt_audio` 发送）。
-- **长时记忆**：对话历史持久化到插件目录的 `.omni-history.json`（transcript + 任务，刷新/重载/重启后恢复），新会话启动时把最近历史注入 `session.init.system.segments` 以维持上下文连贯。
+- **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **清晰的界面**：右侧面板三个 tab —— **对话**（orb 状态 + 最新一条 omni 回复，水平/垂直居中）、**消息详情**（任务列表 + 完整 transcript）、**设置**。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
 - **纯 JS，无原生依赖**：只有 `ws` 一个依赖（也可回退使用 DSH 安装里的 `ws`）。
@@ -52,6 +52,7 @@ flowchart LR
    - 主任务：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，tool_result 立刻返回 `[task_id: main-N]`；主 agent 在 `agent/turn-stopping` 时把最终答复转成 `input.standalone_event`（「【后台任务结果 …】」）推给 omni。
    - 独立任务：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
 4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
+5. 长期记忆：会话结束（`/stop`、MiniCPM `closed`）、任务结束时，若「已变旧」的对话攒够 8 条（保留最近 16 条原文不压），后台用 subagent（label `omni-memory-compact`）把「旧 compact + 这批旧对话」**整体重写**成新的 `.omni-memory.json`；节流 60 秒、同一时间只跑一次、60 秒超时，失败保留旧记忆。
 
 ## 安装
 
@@ -103,7 +104,8 @@ flowchart LR
 
 - `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。
 - `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef }`。
-- 历史注入上限：最近 **20 条** / 约 **6000 字符**（超出会截断）。
+- `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文，`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
+- 注入上限：长期记忆作为独立一段注入；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。
 
 ## 使用
 
@@ -142,7 +144,8 @@ omni-fish/
 
 - **semantic-v5 的换声音**：托管端点按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；`voiceRef` → `session.init.tts_prompt_audio` 是否被托管端点接受**尚未验证**（官方协议支持该字段，但 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频）。若端点不接受，保持 `voiceRef` 为空即可回到默认音色。
 - **语音输入没有本地转写**：只有通过文本输入的内容会以 `role: user` 写入历史；麦克风语音本身不落文字（历史里的内容来自 omni 的发言转写、任务文本与 agent 结果）。
-- **历史注入上限**：20 条 / 6000 字符；旧对话会被截断，不保证无限上下文。
+- **历史注入上限**：最近未压缩对话仍最多 20 条 / 6000 字符；更旧的对话靠长期记忆 compact 保留（可检索度取决于压缩质量，不保证逐字细节）。
+- **长期记忆压缩**：只由 subagent 改写（需要主 agent 与 subagent 服务在线）；压缩失败/超时会保留旧 compact；`systemPrompt` 与 compact 不会互相覆盖。
 - **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。
 - **权限**：浏览器/系统需允许麦克风与摄像头；Electron 桌面壳可能只能麦克风，摄像头需用浏览器 Web GUI。
 - 需要 DSH 0.2.2+；构建与接口基于该版本验证。

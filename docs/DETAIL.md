@@ -14,6 +14,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
   - 主任务异步结果通过 `input.standalone_event`（以「【后台任务结果 <task_id>】」开头）推给 omni 播报。
 - 声音设置：`refAudioLang`（zh / en 内置音色）与可选的 `voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio`）。
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
+- 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。
 - 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
 
 ## 使用
@@ -35,5 +36,5 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 
 - semantic-v5 托管端点是否接受 `tts_prompt_audio` 尚未验证；默认仅通过 `ref_audio_lang` 选择 zh / en 音色。
 - 麦克风语音没有本地转写，历史里的 `user` 角色仅记录文本输入。
-- 历史注入有上限（20 条 / 约 6000 字符）。
+- 历史注入有上限（最近未压缩对话 20 条 / 约 6000 字符）；更旧内容由长期记忆 compact 承载，压缩失败会保留旧记忆。
 - 需要 DSH 0.2.2+；在 0.2.2-rc.5 上验证。
