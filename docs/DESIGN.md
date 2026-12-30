@@ -21,7 +21,7 @@
 
 **上行**
 
-- `session.init`：`protocol_version: '5'`、`input_mode: 'audio' | 'omni'`、`mode: 'full_duplex'`、`fc_duplex`、`generate_audio: true`、`system: { segments: [{ kind: 'text', text: <系统提示词> }, { kind: 'text', text: <历史上下文> }], tools: [delegate_task] }`、`config: { decoding_policy }`；可选 `tts_prompt_audio`（base64 WAV 16kHz mono）。
+- `session.init`：`protocol_version: '5'`、`input_mode: 'audio' | 'omni'`、`mode: 'full_duplex'`、`fc_duplex`、`generate_audio: true`、`system: { segments: [{ kind: 'text', text: <系统提示词> }, { kind: 'text', text: <历史上下文> }], tools: [delegate_task] }`、`config: { decoding_policy }`；可选 `tts_prompt_audio`（`audioRef`：`{ source: 'base64', format: 'wav', data: <整个 WAV 的 base64> }`；`config.ttsPromptShape: 'raw'` 可回退裸 base64）。
 - `input.append`：`audio_base64`（16kHz PCM16，经 `pcm16Base64ToFloat32Base64` 或用协议要求的格式）、`sample_rate: 16000`、可选 `video_frames: [<one JPEG base64>]`。
 - `input.tool_result`：`{ tool_call_id, content }`。
 - `input.standalone_event`：`{ content, event_id }`（fc_duplex 会话下的文字输入 / 异步结果推送）。
@@ -60,7 +60,8 @@
 ## 声音设置
 
 - `refAudioLang`（`zh` | `en`）：写入 URL query `ref_audio_lang`，选择模型内置音色。
-- `voiceRef`：本地 WAV 路径（校验：≤32MB、RIFF/WAVE、format=1、1 声道、16000Hz、16 位）；通过后 base64 放入 `session.init.tts_prompt_audio`。为空则不发送、行为不变。
+- `voiceRef`：本地 WAV 路径（校验：≤32MB、RIFF/WAVE、format=1、1 声道、16000Hz、16 位）；通过后 base64 按 `audioRef` 形状放入 `session.init.tts_prompt_audio`。为空则不发送、行为不变。
+- 音色回执：`session.created` 的 `resume.tts_prompt_audio_sha256` / `system_audio_sha256` 与发出去的参考音频 sha256 对账，结果记在 `/status.voiceCheck`（`accepted`，`reason: ok | replaced | unreported`，只暴露 sha 前 12 位）。
 - 两者可通过 `POST /api/omni-fish/v4/voice` 保存到 `.omni-prefs.json`；设置页改动下次 start 生效。
 
 ## 面板
@@ -79,7 +80,7 @@
 
 ## 已知限制
 
-- semantic-v5 托管端点是否接受 `tts_prompt_audio` 未实测；默认仅用 `ref_audio_lang` 选音色。
+- semantic-v5 托管端点实测 `session.created` 不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason = unreported`），且文档称 v5 不上传本机参考音频；托管端很可能不支持自定义音色，默认/实际音色靠 `ref_audio_lang` 选 zh / en。`ttsPromptShape: 'raw'` 可切回旧形状排查；v4/自建部署可能才支持参考音频。
 - 语音输入不落 user 文本；历史注入有 20 条 / 6000 字符上限。
 - 刷新/重启后不会恢复旧 WebSocket 连接，需重新开始通话；上下文靠注入恢复。
 - 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。

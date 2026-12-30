@@ -134,6 +134,10 @@ export function apply(ctx, config = {}) {
   } catch { /* 无本地偏好或解析失败：用默认值 */ }
   const defaultSystemPrompt = typeof config.systemPrompt === 'string' && config.systemPrompt !== '' ? config.systemPrompt : DEFAULT_SYSTEM_PROMPT;
   const effectiveSystemPrompt = () => (prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt);
+  /** tts_prompt_audio 的上线形状：audioRef（semantic-v5 协议的 audioRefSchema）或 raw（裸 base64，兼容旧端点）。 */
+  const ttsPromptShape = config.ttsPromptShape === 'raw' ? 'raw' : 'audioRef';
+  /** 本次连接发出的参考音频 sha256（hex），用于和 session.created 回执对账；'' = 未发参考音频。 */
+  let voiceExpectedSha = '';
 
   const VOICE_REF_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -277,7 +281,7 @@ export function apply(ctx, config = {}) {
   };
 
   let historyCleaned = false;
-  const state = { status: 'idle', connected: false, transcript: [], tasks: [], lastError: null, inflight: 0, taskSeq: 0, mainTaskId: null };
+  const state = { status: 'idle', connected: false, transcript: [], tasks: [], lastError: null, inflight: 0, taskSeq: 0, mainTaskId: null, voiceCheck: null };
   try {
     const savedHistory = JSON.parse(readFileSync(HISTORY_PATH, 'utf8'));
     if (savedHistory && typeof savedHistory === 'object') {
@@ -578,7 +582,13 @@ export function apply(ctx, config = {}) {
       },
       config: { decoding_policy: typeof config.decodingPolicy === 'string' ? config.decodingPolicy : 'raise_protocol_error' },
     };
-    if (typeof opts.ttsPromptAudio === 'string' && opts.ttsPromptAudio !== '') init.tts_prompt_audio = opts.ttsPromptAudio;
+    // semantic-v5 的 tts_prompt_audio schema 是 audioRef：{ source:'base64', format:'wav', data }。
+    // 裸 base64 是旧形状（config.ttsPromptShape === 'raw' 时保留，便于兼容旧端点）。
+    if (typeof opts.ttsPromptAudio === 'string' && opts.ttsPromptAudio !== '') {
+      init.tts_prompt_audio = ttsPromptShape === 'raw'
+        ? opts.ttsPromptAudio
+        : { source: 'base64', format: 'wav', data: opts.ttsPromptAudio };
+    }
     return init;
   };
 
@@ -1170,6 +1180,30 @@ export function apply(ctx, config = {}) {
       sessionGen += 1;
       state.outboxBlocked = false;
       state.outboxLastError = '';
+      // 音色回执：session.created 的 resume.tts_prompt_audio_sha256 对发出去的参考音频 sha256。
+      // 与 CPM-o-Desktop 的 checkVoiceEcho 同口径：ok / replaced / unreported。
+      if (voiceExpectedSha !== '') {
+        const resume = ev.resume !== null && typeof ev.resume === 'object' ? ev.resume : {};
+        const readSha = (key) => (typeof resume[key] === 'string' && resume[key].trim() !== ''
+          ? resume[key].trim().toLowerCase()
+          : '');
+        const reportedTts = readSha('tts_prompt_audio_sha256');
+        const reportedSystem = readSha('system_audio_sha256');
+        const accepted = reportedTts !== '' && reportedTts === voiceExpectedSha;
+        const reason = reportedTts === '' ? 'unreported' : accepted ? 'ok' : 'replaced';
+        state.voiceCheck = {
+          expected: voiceExpectedSha.slice(0, 12),
+          reported: reportedTts === '' ? '' : reportedTts.slice(0, 12),
+          systemReported: reportedSystem === '' ? '' : reportedSystem.slice(0, 12),
+          accepted,
+          reason,
+          shape: ttsPromptShape,
+          at: Date.now(),
+        };
+        console.log('[omni-fish] voice check:', JSON.stringify(state.voiceCheck));
+      } else {
+        state.voiceCheck = null;
+      }
       scheduleOutboxFlush();
     }
     else if (ev.type === 'queue') { state.status = 'queue'; }
@@ -1187,9 +1221,12 @@ export function apply(ctx, config = {}) {
     if (url === '') throw new Error('未配置 MiniCPM-o endpoint');
     const key = await resolveApiKey();
     if (key === '') throw new Error('未配置 API Key（设置里填写后保存，存进 DSH 凭据库）');
-    const ttsPromptAudio = readVoiceRefBase64(typeof opts.voiceRef === 'string' ? opts.voiceRef : prefs.voiceRef);
+    const voiceInfo = readVoiceRefInfo(typeof opts.voiceRef === 'string' ? opts.voiceRef : prefs.voiceRef);
+    const ttsPromptAudio = voiceInfo === null ? '' : voiceInfo.base64;
+    voiceExpectedSha = voiceInfo === null ? '' : voiceInfo.sha256;
     if (client !== null) client.close();
     state.lastError = null;
+    state.voiceCheck = null;
     state.connected = false;
     state.status = 'connecting';
     audioUnits = 0;
@@ -1328,6 +1365,7 @@ export function apply(ctx, config = {}) {
         status: t.status, step: t.step, progress: t.progress,
         startedAt: t.startedAt, finishedAt: t.finishedAt, error: t.error, result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
       })), lastError: state.lastError, audioUnits, sessionId: activeSessionId,
+      voiceCheck: state.voiceCheck,
       outbox: {
         pending: outbox.items.length,
         blocked: state.outboxBlocked === true,
@@ -1357,7 +1395,7 @@ export function apply(ctx, config = {}) {
         { value: 'zh', label: '中文（zh）' },
         { value: 'en', label: 'English（en）' },
       ],
-      voiceHint: 'semantic-v5 通过 ref_audio_lang 选择默认中/英文音色；voiceRef 是可选参考音频（16kHz 单声道 PCM16 WAV），会作为 session.init.tts_prompt_audio 发送，托管端点是否接受需实测。留空=默认音色。',
+      voiceHint: 'semantic-v5 通过 ref_audio_lang 选择默认中/英文音色；voiceRef 是可选参考音频（16kHz 单声道 PCM16 WAV），会以 audioRef 形状 {source:"base64",format:"wav",data} 发给 session.init.tts_prompt_audio，托管端点是否接受需实测。留空=默认音色；观察 /status 的 voiceCheck 可确认服务端回执（ok / replaced / unreported）。',
     }),
   });
 

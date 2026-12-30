@@ -11,7 +11,11 @@
         apiKeyRef: 'MINICPM_O_API_KEY'
         # Camera off by default; switch it on in the call bar or settings for omni input mode.
         video: false
-        # Optional: local WAV path (16kHz mono PCM16) sent as session.init.tts_prompt_audio.
-        # Leave empty to use the built-in voice only. Supported by the hosted endpoint is unverified.
+        # Optional: local WAV path (16kHz mono PCM16) sent as session.init.tts_prompt_audio
+        # in the semantic-v5 audioRef shape {source:'base64',format:'wav',data}.
+        # Tested on the hosted endpoint: session.created reports no tts_prompt_audio_sha256
+        # (voiceCheck.reason='unreported'); v5 most likely does not use custom reference audio.
+        # Leave empty to use the built-in voice (refAudioLang zh/en).
         voiceRef: ''
-        # Other optional fields (see README): systemPrompt, quality ('sd' | 'hd'), tools, decodingPolicy, init
+        # Other optional fields (see README): systemPrompt, quality ('sd' | 'hd'), tools,
+        # decodingPolicy, ttsPromptShape ('audioRef' | 'raw'), init
