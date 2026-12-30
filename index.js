@@ -797,12 +797,22 @@ export function apply(ctx, config = {}) {
     const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
     if (!entry || entry.kind !== 'main' || entry.status !== 'running') return false;
 
-    // omni 未连接（或纯语音会话无法发 standalone）：结果进 MQ，任务保持 running，等重连后 flush。
+    // omni 未连接（或纯语音会话无法发 standalone）：结果进 MQ 并立即把任务收尾（清 pendingToolCalls、
+    // 标 done），否则 turn-stopping 会一直看到 running+pending 而重复提醒/兜底、把同一文本反复入队。
+    // 真正发出去由重连后的 flush 完成（flush 会再写一次同样的收尾，并补 push transcript）。
     if (client === null || state.connected !== true || client.fcDuplex !== true) {
       enqueueOutboxReply(entry, text);
+      entry.status = 'done';
+      entry.result = text;
+      entry.progress = '';
+      entry.error = null;
+      entry.pending = 0;
+      entry.finishedAt = Date.now();
+      if (Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
       clearReplyFallback(entry.id);
       entry.replyReminderKey = '';
       entry.replyReminderCount = 0;
+      scheduleHistoryWrite();
       return true;
     }
 
@@ -843,6 +853,8 @@ export function apply(ctx, config = {}) {
   const handleMainTurnStopping = (text) => {
     const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
     if (!entry || entry.kind !== 'main' || entry.status !== 'running') return;
+    // 已经有排队待发的回复（omni_reply 未连接入队 / deliverMainResult 已入队）：不要再提醒或兜底。
+    if (outbox.items.some((item) => item.taskId === entry.id)) return;
     const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls : [];
     if (pending.length === 0) return;
     const trimmed = typeof text === 'string' ? text.trim() : '';
