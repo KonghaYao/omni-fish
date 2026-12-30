@@ -213,7 +213,12 @@ window.__ModuleLoader__.load({
   isolation: isolate;
   transform-origin: center;
   will-change: transform;
-  /* 球体与丝带由 WebGL shader（或回退的 Canvas2D）绘制；CSS 只负责圆形裁切 */
+  filter: grayscale(0) brightness(1);
+  transition: filter .45s ease;
+  /* 球体与丝带由 WebGL shader（或回退的 Canvas2D）绘制；CSS 只负责圆形裁切与未连接时的灰度 */
+}
+.ofish-orb-wrap[data-state="idle"] .ofish-orb {
+  filter: grayscale(1) brightness(.97);
 }
 /* Canvas/WebGL 画面层（整个球体由 JS 绘制） */
 .ofish-orb-canvas-host {
