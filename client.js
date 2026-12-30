@@ -1,0 +1,1426 @@
+/**
+ * omni-fish — client half：右侧面板（仿 MiniCPM-o 5.5 App）。
+ *
+ * 注册一个「omni-fish」tab（对齐 ui-sidebar-browser 的两阶段模式），
+ * 面板提供：顶部栏 / 对话 tab（CSS orb + 状态 + transcript 空态）/ 底部通话栏 / 设置 tab。
+ * 已接入：麦克风采集（16kHz PCM16 → WS）、摄像头 1fps JPEG（WS）、omni 24kHz 语音播放。
+ */
+window.__ModuleLoader__.load({
+  id: '@konghaoyao/omni-fish',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect, useRef } = React;
+
+    const ID = '@konghaoyao/omni-fish';
+    const KIND = 'omni-fish';
+    const IS_DESKTOP = typeof window !== 'undefined'
+      && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
+
+    // ---- 主题 token（带 fallback） ----
+    const C = {
+      bgBase: 'var(--dsw-alias-bg-base,#fff)',
+      bgLayer1: 'var(--dsw-alias-bg-layer-1,#fff)',
+      bgLayer2: 'var(--dsw-alias-bg-layer-2,#f5f6fa)',
+      labelPrimary: 'var(--dsw-alias-label-primary,#1f2329)',
+      labelSecondary: 'var(--dsw-alias-label-secondary,#6b7280)',
+      borderL1: 'var(--dsw-alias-border-l1,rgba(31,35,41,.12))',
+      borderL2: 'var(--dsw-alias-border-l2,rgba(31,35,41,.2))',
+      brand: 'var(--dsw-alias-brand-primary,#6f5bff)',
+      error: 'var(--dsw-alias-state-error-primary,#d23f3f)',
+      gradient: 'linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff)',
+    };
+
+    const ROLE_LABELS = {
+      user: '用户',
+      task: 'omni 委派任务',
+      agent: 'DSH agent 结果',
+      assistant: 'omni 说',
+      error: '错误',
+    };
+    const ROLE_COLORS = {
+      user: C.labelSecondary,
+      task: C.brand,
+      agent: '#3f6fd8',
+      assistant: C.brand,
+      error: C.error,
+    };
+    const STATUS_LABELS = {
+      idle: '未连接',
+      connecting: '连接中…',
+      queue: '排队中…',
+      listening: '正在聆听…',
+      'running-agent': 'DSH agent 思考中…',
+    };
+
+    // ---- 面板局部样式（全部以 ofish- 前缀隔离，不污染宿主） ----
+    const CSS = `
+.ofish-root, .ofish-root * { box-sizing: border-box; }
+.ofish-root {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  background: radial-gradient(120% 46% at 50% 0%, rgba(111,91,255,.09) 0%, rgba(111,91,255,0) 70%), var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-size: 13px;
+}
+.ofish-root button, .ofish-root input { font-family: inherit; }
+.ofish-root button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary,#6f5bff); outline-offset: 2px; }
+.ofish-scroll { scrollbar-width: thin; scrollbar-color: rgba(111,91,255,.25) transparent; }
+.ofish-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.ofish-scroll::-webkit-scrollbar-track { background: transparent; }
+.ofish-scroll::-webkit-scrollbar-thumb { background: rgba(111,91,255,.22); border-radius: 999px; }
+.ofish-scroll::-webkit-scrollbar-thumb:hover { background: rgba(111,91,255,.36); }
+
+@keyframes ofish-breathe { 0%,100% { transform: scale(1); opacity: .96; } 50% { transform: scale(1.045); opacity: 1; } }
+@keyframes ofish-glow-breathe { 0%,100% { opacity: .66; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes ofish-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes ofish-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes ofish-pulse { 0%,100% { opacity: .55; transform: scale(.86); } 50% { opacity: 1; transform: scale(1.12); } }
+@keyframes ofish-spinner { to { transform: rotate(360deg); } }
+
+/* ---------- 顶部栏 ---------- */
+.ofish-header {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 9px;
+  padding: 10px 12px 9px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+}
+.ofish-header-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ofish-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border: none; border-radius: 10px;
+  background: transparent; color: var(--dsw-alias-label-primary,#1f2329);
+  cursor: pointer; flex-shrink: 0;
+  transition: background .15s ease, color .15s ease;
+}
+.ofish-icon-btn:hover { background: rgba(111,91,255,.09); color: var(--dsw-alias-brand-primary,#6f5bff); }
+.ofish-title-wrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.ofish-title {
+  font-size: 15px; font-weight: 680; letter-spacing: -.1px; line-height: 1.25;
+  color: var(--dsw-alias-label-primary,#1f2329);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ofish-subtitle {
+  font-size: 10.5px; line-height: 1.3;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ofish-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ofish-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 7px; border-radius: 999px;
+  background: rgba(111,91,255,.08);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+}
+.ofish-badge-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(111,91,255,.55); }
+.ofish-lang-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 8px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11.5px; font-weight: 500; line-height: 1.35; white-space: nowrap; cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.ofish-lang-btn:hover { border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2)); color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-tabs {
+  display: flex; align-items: center; gap: 3px; padding: 3px;
+  border-radius: 13px;
+  background: rgba(111,91,255,.08);
+  border: 1px solid rgba(111,91,255,.10);
+}
+.ofish-tab {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px 10px; border: none; border-radius: 10px;
+  background: transparent; color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 12.5px; font-weight: 500; line-height: 1.35; white-space: nowrap; cursor: pointer;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.ofish-tab:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-tab.is-active {
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(31,35,41,.14), 0 0 0 1px rgba(111,91,255,.08);
+}
+
+/* ---------- CSS orb ---------- */
+.ofish-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ofish-chat--center { overflow-y: auto; }
+/* 整组（orb + 最新回复）在可用高度内垂直居中；内容超高时 auto margin 归零、可正常从顶部滚动 */
+.ofish-chat-group {
+  margin: auto 0; width: 100%; display: flex; flex-direction: column; align-items: center;
+  flex-shrink: 0; gap: 4px;
+}
+.ofish-chat--center .ofish-latest-reply { flex: 0 0 auto; overflow: visible; }
+.ofish-orb-area {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: clamp(16px, 4vh, 34px) 16px 10px; flex-shrink: 0;
+}
+.ofish-orb-wrap {
+  position: relative;
+  width: clamp(136px, 38%, 188px);
+  aspect-ratio: 1 / 1; flex-shrink: 0;
+  animation: ofish-float 7s ease-in-out infinite;
+}
+.ofish-orb-glow {
+  position: absolute; inset: -20%; border-radius: 50%;
+  background: radial-gradient(circle, rgba(124,104,255,.36) 0%, rgba(91,143,255,.18) 44%, rgba(91,143,255,0) 72%);
+  filter: blur(16px); pointer-events: none; z-index: 0;
+  transition: opacity .4s ease;
+  opacity: .85;
+  animation: ofish-glow-breathe 6.5s ease-in-out infinite;
+}
+.ofish-orb-wrap.is-live .ofish-orb-glow { opacity: 1; }
+.ofish-orb-ring {
+  position: absolute; inset: -14px; border-radius: 50%;
+  border: 1px solid rgba(139,123,255,.16);
+  filter: blur(3px); opacity: .8;
+  pointer-events: none; z-index: 3;
+  transition: border-color .4s ease, box-shadow .4s ease, opacity .4s ease;
+}
+.ofish-orb-wrap.is-live .ofish-orb-ring {
+  border-color: rgba(139,123,255,.34);
+  box-shadow: 0 0 0 10px rgba(111,91,255,.07);
+  opacity: .95;
+}
+.ofish-orb {
+  position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 1;
+  background:
+    radial-gradient(circle at 30% 24%, rgba(255,255,255,.86) 0%, rgba(255,255,255,.26) 24%, rgba(255,255,255,0) 52%),
+    radial-gradient(circle at 76% 20%, rgba(190,176,255,.78) 0%, rgba(190,176,255,0) 58%),
+    radial-gradient(circle at 20% 78%, rgba(98,134,255,.78) 0%, rgba(98,134,255,0) 62%),
+    radial-gradient(circle at 80% 82%, rgba(165,115,246,.74) 0%, rgba(165,115,246,0) 62%),
+    linear-gradient(150deg, #ded5ff 0%, #b9aaff 32%, #8f93ff 62%, #727cff 84%, #6a63e6 100%);
+  box-shadow:
+    inset -14px -18px 40px rgba(63,49,160,.22),
+    inset 12px 14px 34px rgba(255,255,255,.34),
+    0 18px 44px rgba(111,91,255,.24),
+    0 2px 12px rgba(111,91,255,.16);
+  animation: ofish-breathe 6.2s ease-in-out infinite;
+}
+.ofish-orb::before {
+  content: ''; position: absolute; inset: -12%; z-index: 1;
+  background: conic-gradient(from 210deg at 50% 50%,
+    rgba(255,255,255,0) 0deg,
+    rgba(255,255,255,.22) 70deg,
+    rgba(173,190,255,.10) 150deg,
+    rgba(255,255,255,0) 250deg,
+    rgba(255,255,255,.16) 330deg,
+    rgba(255,255,255,0) 360deg);
+  filter: blur(22px); mix-blend-mode: screen;
+  animation: ofish-spin 34s linear infinite;
+}
+.ofish-orb::after {
+  content: ''; position: absolute; left: 14%; top: 11%;
+  width: 50%; height: 38%; border-radius: 50%; z-index: 2;
+  background: radial-gradient(ellipse at 35% 35%, rgba(255,255,255,.62), rgba(255,255,255,.10) 58%, rgba(255,255,255,0) 74%);
+  filter: blur(12px); transform: rotate(-18deg); pointer-events: none;
+}
+.ofish-orb-wave {
+  position: absolute; inset: -6%; border-radius: 50%; z-index: 0;
+  background:
+    radial-gradient(ellipse at 28% 70%, rgba(255,255,255,.38) 0%, rgba(255,255,255,0) 46%),
+    radial-gradient(ellipse at 74% 60%, rgba(125,108,255,.44) 0%, rgba(125,108,255,0) 50%),
+    radial-gradient(ellipse at 50% 86%, rgba(86,120,255,.30) 0%, rgba(86,120,255,0) 55%);
+  filter: blur(18px); mix-blend-mode: soft-light;
+  animation: ofish-spin 44s linear infinite reverse;
+}
+
+.ofish-status {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11.5px; font-weight: 500; line-height: 1.4;
+  box-shadow: 0 1px 2px rgba(31,35,41,.04);
+}
+.ofish-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  flex-shrink: 0;
+}
+.ofish-dot.is-live {
+  background: linear-gradient(135deg,#8b7bff,#5b8fff);
+  box-shadow: 0 0 0 3px rgba(111,91,255,.14);
+  animation: ofish-pulse 1.6s ease-in-out infinite;
+}
+
+/* ---------- 空态 ---------- */
+.ofish-empty {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center;
+  gap: 10px; padding: 4px 24px 28px;
+}
+.ofish-empty-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 42px; height: 42px; border-radius: 14px;
+  color: var(--dsw-alias-brand-primary,#6f5bff);
+  background: linear-gradient(135deg, rgba(139,123,255,.16), rgba(91,143,255,.10));
+  border: 1px solid rgba(111,91,255,.16);
+  box-shadow: 0 6px 16px rgba(111,91,255,.10);
+}
+.ofish-empty-title {
+  font-size: 13.5px; font-weight: 650; letter-spacing: -.1px;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-empty-desc {
+  max-width: 280px; font-size: 12px; line-height: 1.7;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-empty-pills {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 6px; margin-top: 2px;
+}
+.ofish-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10.5px; line-height: 1.4; white-space: nowrap;
+}
+
+/* ---------- transcript ---------- */
+.ofish-list {
+  flex: 1; min-height: 0; width: 100%; overflow-y: auto;
+  padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 8px;
+}
+.ofish-msg {
+  padding: 10px 12px; border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  display: flex; flex-direction: column; gap: 4px;
+  box-shadow: 0 1px 2px rgba(31,35,41,.03);
+}
+.ofish-msg--assistant {
+  background: linear-gradient(135deg, rgba(111,91,255,.12), rgba(91,143,255,.05)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(111,91,255,.20);
+}
+.ofish-msg--task {
+  background: linear-gradient(135deg, rgba(111,91,255,.08), rgba(111,91,255,.02)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(111,91,255,.20);
+}
+.ofish-msg--user {
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-msg--agent {
+  background: linear-gradient(135deg, rgba(63,111,216,.10), rgba(63,111,216,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(63,111,216,.20);
+}
+.ofish-msg--error {
+  background: linear-gradient(135deg, rgba(210,63,63,.10), rgba(210,63,63,.03)), var(--dsw-alias-bg-layer-1,#fff);
+  border-color: rgba(210,63,63,.24);
+}
+.ofish-msg-role {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; font-weight: 650; letter-spacing: .2px; line-height: 1.4;
+}
+.ofish-msg-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.ofish-msg-text {
+  font-size: 12.5px; line-height: 1.55; white-space: pre-wrap;
+  word-break: break-word; color: var(--dsw-alias-label-primary,#1f2329);
+}
+
+/* ---------- 最新回复（对话 tab，纯文本，无卡片，整体居中） ---------- */
+.ofish-latest-reply {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 8px 14px 16px; display: flex; flex-direction: column; gap: 4px;
+  align-items: center; text-align: center;
+}
+.ofish-latest-reply-role {
+  font-size: 10.5px; font-weight: 650; letter-spacing: .2px; line-height: 1.4;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  text-align: center;
+}
+.ofish-latest-reply-text {
+  font-size: 13px; line-height: 1.6; white-space: pre-wrap;
+  word-break: break-word; color: var(--dsw-alias-label-primary,#1f2329);
+  text-align: center; max-width: 88%; margin: 0 auto;
+}
+
+/* ---------- 任务列表 ---------- */
+.ofish-tasks {
+  flex-shrink: 0; max-height: 28%; overflow-y: auto;
+  margin: 0 12px 6px; padding: 8px 10px; border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-tasks-title {
+  font-size: 11px; font-weight: 650; color: var(--dsw-alias-label-secondary,#6b7280);
+  margin-bottom: 6px;
+}
+.ofish-tasks-list { display: flex; flex-direction: column; gap: 6px; }
+.ofish-task { display: flex; flex-direction: column; gap: 2px; }
+.ofish-task-head { display: flex; align-items: flex-start; gap: 6px; }
+.ofish-task-dot {
+  width: 6px; height: 6px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
+  background: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-task-kind {
+  flex-shrink: 0; font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 6px;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  background: var(--dsw-alias-border-l1,rgba(31,35,41,.08));
+}
+.ofish-task.is-running .ofish-task-dot { background: var(--dsw-alias-brand-primary,#6f5bff); }
+.ofish-task.is-done .ofish-task-dot { background: var(--dsw-alias-state-success-primary,#2f9e44); }
+.ofish-task.is-error .ofish-task-dot { background: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task-title {
+  flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.45;
+  color: var(--dsw-alias-label-primary,#1f2329); word-break: break-word;
+}
+.ofish-task-state {
+  flex-shrink: 0; font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap;
+}
+.ofish-task-progress {
+  font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 12px;
+}
+
+/* ---------- 底部通话栏 ---------- */
+.ofish-bottom {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 9px;
+  padding: 10px 10px 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  box-shadow: 0 -6px 20px rgba(31,35,41,.04);
+}
+.ofish-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px 8px;
+  padding: 8px 9px; border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+}
+.ofish-ctrl {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap;
+}
+.ofish-ctrl-label { display: inline-flex; align-items: center; gap: 4px; }
+.ofish-switch {
+  position: relative; width: 38px; height: 22px; padding: 0;
+  border: none; border-radius: 999px; cursor: pointer; flex-shrink: 0;
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  transition: background .18s ease, box-shadow .18s ease;
+}
+.ofish-switch.is-on {
+  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
+  box-shadow: 0 2px 8px rgba(111,91,255,.28);
+}
+.ofish-switch-thumb {
+  position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.24);
+  transition: transform .18s ease;
+}
+.ofish-switch.is-on .ofish-switch-thumb { transform: translateX(16px); }
+
+.ofish-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+  flex-shrink: 0;
+}
+.ofish-seg-btn {
+  padding: 5px 14px; border-radius: 9px; border: none;
+  background: transparent; color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 12px; font-weight: 500; line-height: 1.35; white-space: nowrap;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.ofish-seg-btn:hover { color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-seg-btn.is-active {
+  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
+  color: #fff; font-weight: 600;
+  box-shadow: 0 3px 10px rgba(111,91,255,.24);
+}
+.ofish-seg--compact { padding: 2px; border-radius: 10px; }
+.ofish-seg--compact .ofish-seg-btn { padding: 3px 8px; font-size: 11px; border-radius: 8px; }
+
+.ofish-cta {
+  width: 100%; min-height: 46px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 0 18px; border: none; border-radius: 999px;
+  background: linear-gradient(135deg, #8b7bff 0%, #6f5bff 48%, #5b8fff 100%);
+  color: #fff; font-size: 14px; font-weight: 650; letter-spacing: .2px; line-height: 1.2;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(111,91,255,.32), inset 0 1px 0 rgba(255,255,255,.28);
+  transition: transform .16s ease, box-shadow .16s ease, opacity .16s ease;
+}
+.ofish-cta:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 28px rgba(111,91,255,.36), inset 0 1px 0 rgba(255,255,255,.3);
+}
+.ofish-cta:active { transform: translateY(0) scale(.995); }
+.ofish-cta:disabled {
+  opacity: .62; cursor: default; transform: none;
+  box-shadow: 0 6px 16px rgba(111,91,255,.22);
+}
+.ofish-spinner {
+  width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+  border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+  animation: ofish-spinner .8s linear infinite;
+}
+.ofish-error {
+  display: flex; align-items: flex-start; gap: 7px;
+  padding: 8px 10px; border-radius: 12px;
+  border: 1px solid rgba(210,63,63,.26);
+  background: rgba(210,63,63,.08);
+  color: var(--dsw-alias-state-error-primary,#d23f3f);
+  font-size: 11.5px; line-height: 1.45; word-break: break-word;
+}
+.ofish-error svg { margin-top: 1px; }
+
+/* ---------- 设置 tab ---------- */
+.ofish-settings {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 14px 14px 22px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.ofish-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 12px 13px; border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  box-shadow: 0 1px 2px rgba(31,35,41,.03);
+}
+.ofish-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ofish-card-title {
+  font-size: 12.5px; font-weight: 650; letter-spacing: .1px;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-card-extra {
+  font-size: 11px; color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-card-body { display: flex; flex-direction: column; gap: 9px; }
+.ofish-field { display: flex; flex-direction: column; gap: 5px; }
+.ofish-field-label {
+  font-size: 11px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-input {
+  width: 100%; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-size: 12.5px; line-height: 1.4; outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.ofish-input::placeholder { color: var(--dsw-alias-label-secondary,#6b7280); opacity: .72; }
+.ofish-input:focus {
+  border-color: var(--dsw-alias-brand-primary,#6f5bff);
+  box-shadow: 0 0 0 3px rgba(111,91,255,.16);
+}
+.ofish-input--readonly {
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.ofish-input--readonly:focus {
+  border-color: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  box-shadow: none;
+}
+.ofish-inline { display: flex; align-items: center; gap: 8px; }
+.ofish-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 9px 13px; border-radius: 10px; border: none;
+  font-size: 12px; font-weight: 600; line-height: 1.35; white-space: nowrap; flex-shrink: 0;
+  cursor: pointer;
+  transition: transform .15s ease, box-shadow .15s ease, opacity .15s ease, background .15s ease;
+}
+.ofish-btn--primary {
+  background: linear-gradient(135deg,#8b7bff,#6f5bff 52%,#5b8fff);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(111,91,255,.24);
+}
+.ofish-btn--primary:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(111,91,255,.30); }
+.ofish-btn--primary:disabled {
+  background: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  color: #fff; opacity: .75; cursor: default; transform: none; box-shadow: none;
+}
+.ofish-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ofish-row-label {
+  font-size: 12px; font-weight: 500;
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-divider {
+  height: 1px; margin: 1px 0;
+  background: var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+}
+.ofish-tag {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(111,91,255,.08);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10.5px; font-weight: 500; line-height: 1.4;
+}
+.ofish-tag.is-ok {
+  background: rgba(111,91,255,.12);
+  color: var(--dsw-alias-brand-primary,#6f5bff);
+}
+.ofish-inline-msg { font-size: 11px; line-height: 1.45; }
+.ofish-inline-msg.is-ok { color: var(--dsw-alias-brand-primary,#6f5bff); }
+.ofish-inline-msg.is-err { color: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-help {
+  font-size: 11px; line-height: 1.55;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-footnote {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 4px; font-size: 11px; line-height: 1.5;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ofish-orb-wrap, .ofish-orb, .ofish-orb::before, .ofish-orb-wave,
+  .ofish-dot.is-live, .ofish-spinner {
+    animation: none !important;
+  }
+  .ofish-cta, .ofish-btn--primary { transition: none; }
+}
+`;
+
+    // ---- 内联 SVG 图标 ----
+    function svg(size, children) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
+        style: { display: 'block', flexShrink: 0 },
+      }, children);
+    }
+    const iconBack = (size) => svg(size || 16, h('path', { d: 'M19 12H5M12 19l-7-7 7-7' }));
+    const iconChevron = (size) => svg(size || 11, h('path', { d: 'M6 9l6 6 6-6' }));
+    const iconVideo = (size) => svg(size || 15, h(React.Fragment, null,
+      h('path', { d: 'M15 10l4.55-2.27A1 1 0 0 1 21 8.66v6.68a1 1 0 0 1-1.45.93L15 14' }),
+      h('rect', { x: 3, y: 6, width: 12, height: 12, rx: 2 }),
+    ));
+    const iconStop = (size) => svg(size || 15, h('rect', {
+      x: 6, y: 6, width: 12, height: 12, rx: 2.5,
+      fill: 'currentColor', stroke: 'none',
+    }));
+    const iconGlobe = (size) => svg(size || 13, h(React.Fragment, null,
+      h('circle', { cx: 12, cy: 12, r: 9 }),
+      h('path', { d: 'M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z' }),
+    ));
+    const iconChat = (size) => svg(size || 20, h(React.Fragment, null,
+      h('path', { d: 'M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z' }),
+      h('circle', { cx: 8, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 12, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 16, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }),
+    ));
+    const iconAlert = (size) => svg(size || 14, h(React.Fragment, null,
+      h('path', { d: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }),
+      h('path', { d: 'M12 9v4M12 17h.01' }),
+    ));
+    const iconTools = (size) => svg(size || 13, h(React.Fragment, null,
+      h('path', { d: 'M4 6h9M19 6h1M4 12h1M11 12h9M4 18h5M15 18h5' }),
+      h('circle', { cx: 16, cy: 6, r: 2 }),
+      h('circle', { cx: 8, cy: 12, r: 2 }),
+      h('circle', { cx: 12, cy: 18, r: 2 }),
+    ));
+    const iconCamera = (size) => svg(size || 13, h(React.Fragment, null,
+      h('path', { d: 'M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z' }),
+      h('circle', { cx: 12, cy: 13, r: 3.2 }),
+    ));
+    const iconLock = (size) => svg(size || 12, h(React.Fragment, null,
+      h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }),
+      h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' }),
+    ));
+
+    // ---- 通用小控件 ----
+    function Switch({ checked, onChange, label }) {
+      return h('button', {
+        type: 'button', role: 'switch', 'aria-checked': !!checked, 'aria-label': label,
+        className: 'ofish-switch' + (checked ? ' is-on' : ''),
+        onClick: () => onChange(!checked),
+      }, h('span', { className: 'ofish-switch-thumb' }));
+    }
+
+    function Segmented({ value, options, onChange, compact }) {
+      return h('div', {
+        className: 'ofish-seg' + (compact ? ' ofish-seg--compact' : ''),
+      }, options.map((o) => h('button', {
+        key: o.value, type: 'button', onClick: () => onChange(o.value),
+        className: 'ofish-seg-btn' + (value === o.value ? ' is-active' : ''),
+        'aria-pressed': value === o.value,
+      }, o.label)));
+    }
+
+    function Section({ title, extra, children }) {
+      return h('section', { className: 'ofish-card' },
+        title ? h('div', { className: 'ofish-card-head' },
+          h('span', { className: 'ofish-card-title' }, title),
+          extra ? h('span', { className: 'ofish-card-extra' }, extra) : null,
+        ) : null,
+        h('div', { className: 'ofish-card-body' }, children),
+      );
+    }
+
+    function OmniFishBody(props) {
+      const panelSessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
+      const [tab, setTab] = useState('chat');
+      const [config, setConfig] = useState({
+        endpoint: '', refAudioLang: 'zh', voiceRef: '', voiceOptions: [], voiceHint: '', video: true, tools: false,
+        quality: 'sd', hasKey: false, keyRef: '', systemPrompt: '', defaultSystemPrompt: '',
+      });
+      const [status, setStatus] = useState({
+        status: 'idle', connected: false, endpoint: false,
+        transcript: [], tasks: [], lastError: null,
+      });
+      const [lang, setLang] = useState('zh');
+      const [video, setVideo] = useState(true);
+      const [quality, setQuality] = useState('sd');
+      const [starting, setStarting] = useState(false);
+      const [localError, setLocalError] = useState(null);
+      const [keyValue, setKeyValue] = useState('');
+      const [savingKey, setSavingKey] = useState(false);
+      const [keyMsg, setKeyMsg] = useState(null);
+      const [sysPrompt, setSysPrompt] = useState('');
+      const [savingSys, setSavingSys] = useState(false);
+      const [sysMsg, setSysMsg] = useState(null);
+      const [voiceLang, setVoiceLang] = useState('zh');
+      const [voiceRef, setVoiceRef] = useState('');
+      const [savingVoice, setSavingVoice] = useState(false);
+      const [voiceMsg, setVoiceMsg] = useState(null);
+
+      // ---- 音视频（麦克风/摄像头/播放） ----
+      const [avError, setAvError] = useState(null);
+      const wsRef = useRef(null);
+      const wsPendingRef = useRef(false);
+      const audioGenRef = useRef(0);
+      const micRef = useRef(null);
+      const camRef = useRef(null);
+      const playRef = useRef(null);
+      const msgListRef = useRef(null);
+      const qualityRef = useRef(quality);
+      qualityRef.current = quality;
+
+      // 挂载时拉配置
+      useEffect(() => {
+        let alive = true;
+        fetch('/api/omni-fish/v4/config')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((c) => {
+            if (!alive || !c || typeof c !== 'object') return;
+            setConfig(c);
+            setLang(c.refAudioLang === 'en' ? 'en' : 'zh');
+            setVideo(c.video !== false);
+            setQuality(c.quality === 'hd' ? 'hd' : 'sd');
+            setSysPrompt(typeof c.systemPrompt === 'string' && c.systemPrompt.trim() !== '' ? c.systemPrompt : (typeof c.defaultSystemPrompt === 'string' ? c.defaultSystemPrompt : ''));
+            setVoiceLang(c.refAudioLang === 'en' ? 'en' : 'zh');
+            setVoiceRef(typeof c.voiceRef === 'string' ? c.voiceRef : '');
+          })
+          .catch(() => {});
+        return () => { alive = false; };
+      }, []);
+
+      // 每 1.3 秒轮询状态
+      useEffect(() => {
+        let alive = true;
+        const tick = () => {
+          fetch('/api/omni-fish/v4/status')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((s) => {
+              if (alive && s && typeof s === 'object' && !Array.isArray(s)) setStatus(s);
+            })
+            .catch(() => {});
+        };
+        tick();
+        const timer = setInterval(tick, 1300);
+        return () => { alive = false; clearInterval(timer); };
+      }, []);
+
+      const refreshStatus = () => {
+        fetch('/api/omni-fish/v4/status')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((s) => {
+            if (s && typeof s === 'object' && !Array.isArray(s)) setStatus(s);
+          })
+          .catch(() => {});
+      };
+
+      const runAction = (path, body) => {
+        if (starting) return;
+        setStarting(true);
+        setLocalError(null);
+        const init = { method: 'POST' };
+        if (body !== undefined) {
+          init.headers = { 'Content-Type': 'application/json' };
+          init.body = JSON.stringify(body);
+        }
+        fetch(path, init)
+          .then((r) => (r.json ? r.json().catch(() => ({ ok: false })) : { ok: false }))
+          .then((res) => {
+            if (res && res.ok === false) setLocalError(res.error || '操作失败');
+            refreshStatus();
+          })
+          .catch((err) => {
+            setLocalError(String((err && err.message) || err || '操作失败'));
+          })
+          .finally(() => setStarting(false));
+      };
+
+      const onMainClick = () => {
+        if (starting) return;
+        if (status.connected) {
+          runAction('/api/omni-fish/v4/stop');
+        } else {
+          runAction('/api/omni-fish/v4/start', { video, lang, tools: true, quality, sessionId: panelSessionId });
+        }
+      };
+
+      // ---- 音频播放（MiniCPM-o spoken 音频：24kHz PCM16） ----
+      const playPcm16 = (bytes) => {
+        if (!bytes || bytes.byteLength === 0) return;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!playRef.current) playRef.current = { ctx: new AC(), nextTime: 0 };
+        const p = playRef.current;
+        if (p.ctx.state === 'suspended') p.ctx.resume().catch(() => {});
+        const n = Math.floor(bytes.byteLength / 2);
+        if (n <= 0) return;
+        const buffer = p.ctx.createBuffer(1, n, 24000);
+        const ch = buffer.getChannelData(0);
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+        const src = p.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(p.ctx.destination);
+        const now = p.ctx.currentTime;
+        if (p.nextTime < now) p.nextTime = now;
+        src.start(p.nextTime);
+        p.nextTime += buffer.duration;
+      };
+      const stopPlayback = () => {
+        const p = playRef.current;
+        if (!p) return;
+        playRef.current = null;
+        try { p.ctx.close(); } catch { /* 忽略 */ }
+      };
+      const stopMic = () => {
+        const m = micRef.current;
+        if (!m) return;
+        micRef.current = null;
+        try { m.proc.onaudioprocess = null; } catch { /* 忽略 */ }
+        try { m.proc.disconnect(); } catch { /* 忽略 */ }
+        try { m.source.disconnect(); } catch { /* 忽略 */ }
+        try { m.mute.disconnect(); } catch { /* 忽略 */ }
+        try { m.ctx.close(); } catch { /* 忽略 */ }
+        try { m.stream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+      };
+      const stopCamera = () => {
+        const c = camRef.current;
+        if (!c) return;
+        camRef.current = null;
+        if (c.timer) clearInterval(c.timer);
+        try { c.stream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+        try { c.video.srcObject = null; } catch { /* 忽略 */ }
+      };
+      const describeAvError = (kind, error) => {
+        const name = (error && error.name) || '';
+        const msg = (error && error.message) ? String(error.message) : '';
+        const label = kind === 'camera' ? '摄像头' : '麦克风';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          return label + '权限被拒绝：请在浏览器地址栏的站点权限，或系统「隐私与安全性」里允许' + label + '访问，然后点「重试授权」。';
+        }
+        if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '未找到可用的' + label + '设备。';
+        if (name === 'NotReadableError' || name === 'TrackStartError') return label + '正被其他程序占用，请关闭占用程序后重试。';
+        return label + '不可用：' + (msg || name || '未知错误');
+      };
+      const startCamera = async () => {
+        if (camRef.current) return;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+          });
+          const videoEl = document.createElement('video');
+          videoEl.autoplay = true; videoEl.muted = true; videoEl.playsInline = true;
+          videoEl.srcObject = stream;
+          try { await videoEl.play(); } catch { /* 忽略 */ }
+          const canvas = document.createElement('canvas');
+          const sendFrame = () => {
+            if (!camRef.current) return;
+            const ws = wsRef.current;
+            if (!ws || ws.readyState !== 1) return;
+            const w = videoEl.videoWidth; const h = videoEl.videoHeight;
+            if (!w || !h) return;
+            const scale = Math.min(1280 / w, 1280 / h, 1);
+            canvas.width = Math.max(1, Math.round(w * scale));
+            canvas.height = Math.max(1, Math.round(h * scale));
+            const c2d = canvas.getContext('2d');
+            if (!c2d) return;
+            c2d.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', qualityRef.current === 'hd' ? 0.9 : 0.6);
+            try { ws.send(JSON.stringify({ type: 'video', data: dataUrl.replace(/^data:[^,]*,/, '') })); } catch { /* 忽略 */ }
+          };
+          const timer = setInterval(sendFrame, 1000);
+          camRef.current = { stream, video: videoEl, canvas, timer };
+        } catch (error) {
+          setAvError(describeAvError('camera', error));
+        }
+      };
+      const startMic = async () => {
+        if (micRef.current) return;
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          setAvError('当前环境不支持麦克风采集，请在浏览器中打开 Web GUI 并允许麦克风权限。');
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+          const AC = window.AudioContext || window.webkitAudioContext;
+          let ctx;
+          try { ctx = new AC({ sampleRate: 16000 }); } catch { ctx = new AC(); }
+          if (ctx.state === 'suspended') { try { await ctx.resume(); } catch { /* 忽略 */ } }
+          const source = ctx.createMediaStreamSource(stream);
+          const proc = ctx.createScriptProcessor(4096, 1, 1);
+          const mute = ctx.createGain();
+          mute.gain.value = 0;
+          const ratio = ctx.sampleRate / 16000;
+          let pending = [];
+          proc.onaudioprocess = (e) => {
+            const input = e.inputBuffer.getChannelData(0);
+            let samples = input;
+            if (Math.abs(ratio - 1) > 0.001) {
+              const outLen = Math.max(1, Math.floor(input.length / ratio));
+              const out = new Float32Array(outLen);
+              for (let i = 0; i < outLen; i++) {
+                const pos = i * ratio;
+                const i0 = Math.floor(pos);
+                const frac = pos - i0;
+                const a = input[i0] || 0;
+                const b = input[Math.min(i0 + 1, input.length - 1)] || 0;
+                out[i] = a * (1 - frac) + b * frac;
+              }
+              samples = out;
+            }
+            const pcm = new Int16Array(samples.length);
+            for (let i = 0; i < samples.length; i++) {
+              const s = Math.max(-1, Math.min(1, samples[i]));
+              pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+            }
+            for (let i = 0; i < pcm.length; i++) pending.push(pcm[i]);
+            const ws = wsRef.current;
+            while (pending.length >= 2048) {
+              const chunk = new Int16Array(pending.slice(0, 2048));
+              pending = pending.slice(2048);
+              if (ws && ws.readyState === 1) {
+                try { ws.send(chunk.buffer); } catch { /* 忽略 */ }
+              }
+            }
+          };
+          source.connect(proc);
+          proc.connect(mute);
+          mute.connect(ctx.destination);
+          micRef.current = { ctx, source, proc, mute, stream };
+        } catch (error) {
+          setAvError(describeAvError('mic', error));
+        }
+      };
+      const retryAv = () => {
+        setAvError(null);
+        if (!status.connected) {
+          setLocalError('请先开始视频通话，再重试麦克风/摄像头授权');
+          return;
+        }
+        void startMic();
+        if (video) void startCamera();
+      };
+      const openAudioSocket = async (gen) => {
+        if (wsRef.current || wsPendingRef.current) return wsRef.current;
+        wsPendingRef.current = true;
+        try {
+          let base = '';
+          try {
+            const boot = window.dshDesktopBoot;
+            if (boot !== undefined && boot !== null && typeof boot.ready === 'function') {
+              const info = await boot.ready();
+              if (info !== null && info !== undefined && typeof info.streamBaseUrl === 'string') base = info.streamBaseUrl;
+            }
+          } catch { /* 回退同源 */ }
+          if (gen !== undefined && gen !== audioGenRef.current) return null;
+          if (base === '') base = location.origin;
+          const wsUrl = base.replace(/^http/, 'ws').replace(/\/$/, '') + '/api/omni-fish/v4/audio';
+          const ws = new WebSocket(wsUrl);
+          ws.binaryType = 'arraybuffer';
+          ws.onmessage = (ev) => {
+            if (ev.data instanceof ArrayBuffer) playPcm16(new Uint8Array(ev.data));
+          };
+          ws.onerror = () => { setAvError('音频通道连接失败'); };
+          wsRef.current = ws;
+          return ws;
+        } catch (error) {
+          setAvError('音频通道连接失败');
+          return null;
+        } finally {
+          wsPendingRef.current = false;
+        }
+      };
+      const openInBrowser = () => {
+        setLocalError(null);
+        fetch('/api/omni-fish/v4/open-browser', { method: 'POST' })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((res) => { if (res && res.ok === false) setLocalError(res.error || '打开浏览器失败'); })
+          .catch((err) => { setLocalError(String((err && err.message) || err || '打开浏览器失败')); });
+      };
+
+      // 连接后自动开麦克风（+ 摄像头）；断开后全部收掉。
+      useEffect(() => {
+        if (!status.connected) {
+          audioGenRef.current += 1;
+          stopMic();
+          stopPlayback();
+          const ws = wsRef.current;
+          wsRef.current = null;
+          if (ws) { try { ws.close(); } catch { /* 忽略 */ } }
+          setAvError(null);
+          return undefined;
+        }
+        setAvError(null);
+        const gen = ++audioGenRef.current;
+        void openAudioSocket(gen);
+        void startMic();
+        return undefined;
+      }, [status.connected]);
+
+      useEffect(() => {
+        if (status.connected && video) void startCamera();
+        else stopCamera();
+      }, [status.connected, video]);
+
+      // 卸载清理
+      useEffect(() => () => {
+        stopMic();
+        stopCamera();
+        stopPlayback();
+        const ws = wsRef.current;
+        wsRef.current = null;
+        if (ws) { try { ws.close(); } catch { /* 忽略 */ } }
+      }, []);
+
+      const saveVoice = () => {
+        if (savingVoice) return;
+        setSavingVoice(true);
+        setVoiceMsg(null);
+        fetch('/api/omni-fish/v4/voice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refAudioLang: voiceLang, voiceRef }),
+        })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((res) => {
+            if (res && res.ok !== false) {
+              setVoiceMsg({ ok: true, text: '已保存（下次开始通话生效）' });
+              setLang(voiceLang);
+              setConfig((c) => Object.assign({}, c, { refAudioLang: voiceLang, voiceRef }));
+            } else {
+              setVoiceMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+            }
+          })
+          .catch((err) => setVoiceMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+          .finally(() => setSavingVoice(false));
+      };
+
+      const saveSystemPrompt = (value) => {
+        if (savingSys) return;
+        const text = typeof value === 'string' ? value : sysPrompt;
+        setSavingSys(true);
+        setSysMsg(null);
+        fetch('/api/omni-fish/v4/system-prompt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: text }),
+        })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((res) => {
+            if (res && res.ok !== false) {
+              const next = typeof value === 'string' && value === '' ? (config.defaultSystemPrompt || '') : text;
+              if (typeof value === 'string' && value === '') setSysPrompt(next);
+              setSysMsg({ ok: true, text: typeof value === 'string' && value === '' ? '已恢复默认提示词（下次通话生效）' : '已保存（下次通话生效）' });
+              setConfig((c) => Object.assign({}, c, { systemPrompt: typeof value === 'string' && value === '' ? '' : text }));
+            } else {
+              setSysMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+            }
+          })
+          .catch((err) => setSysMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+          .finally(() => setSavingSys(false));
+      };
+
+      const saveKey = () => {
+        if (savingKey || !keyValue) return;
+        setSavingKey(true);
+        setKeyMsg(null);
+        fetch('/api/omni-fish/v4/key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: keyValue }),
+        })
+          .then((r) => r.json().catch(() => ({ ok: false })))
+          .then((res) => {
+            if (res && res.ok !== false) {
+              setKeyValue('');
+              setKeyMsg({ ok: true, text: '已保存' });
+              setConfig((c) => Object.assign({}, c, { hasKey: true }));
+            } else {
+              setKeyMsg({ ok: false, text: (res && res.error) ? ('保存失败：' + res.error) : '保存失败' });
+            }
+          })
+          .catch(() => setKeyMsg({ ok: false, text: '保存失败' }))
+          .finally(() => setSavingKey(false));
+      };
+
+      const tasks = Array.isArray(status.tasks) ? status.tasks : [];
+      const taskList = tasks.length > 0 ? h('div', { className: 'ofish-tasks' },
+        h('div', { className: 'ofish-tasks-title' },
+          '任务列表（' + tasks.filter((t) => t && t.status === 'running').length + ' 进行中 / ' + tasks.length + '）'),
+        h('div', { className: 'ofish-tasks-list' },
+          tasks.slice(-6).reverse().map((t, i) => {
+            const running = t.status === 'running';
+            const elapsed = Math.max(0, Math.round((((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)));
+            const stateLabel = running ? ('执行中' + (t.step ? ' · 第 ' + t.step + ' 步' : '')) : (t.status === 'error' ? '失败' : '已完成');
+            const kindLabel = t.kind === 'standalone' ? '独立' : '主';
+            const amendLabel = t.amendments > 0 ? ' · 追加' + t.amendments : '';
+            return h('div', {
+              key: t.id || i,
+              className: 'ofish-task' + (running ? ' is-running' : t.status === 'error' ? ' is-error' : ' is-done'),
+            },
+              h('div', { className: 'ofish-task-head' },
+                h('span', { className: 'ofish-task-dot' }),
+                h('span', { className: 'ofish-task-kind' }, kindLabel),
+                h('span', { className: 'ofish-task-title' }, String(t.task || '').slice(0, 120)),
+                h('span', { className: 'ofish-task-state' }, stateLabel + ' · ' + elapsed + 's' + amendLabel),
+              ),
+              running && t.progress ? h('div', { className: 'ofish-task-progress' }, String(t.progress)) : null,
+              t.status === 'error' && t.error ? h('div', { className: 'ofish-task-progress' }, String(t.error)) : null,
+            );
+          })),
+      ) : null;
+      const transcript = Array.isArray(status.transcript) ? status.transcript : [];
+      const connected = !!status.connected;
+      const lastError = localError || avError || status.lastError || null;
+      const langLabel = lang === 'en' ? 'English' : '中文';
+      const statusLabel = STATUS_LABELS[status.status] || (connected ? '已连接' : '未连接');
+      const activeStatus = connected || status.status === 'connecting'
+        || status.status === 'queue' || status.status === 'listening'
+        || status.status === 'running-agent';
+
+      // transcript 更新时自动滚到底部（只在消息详情 tab 滚动）
+      useEffect(() => {
+        const el = tab === 'messages' ? msgListRef.current : null;
+        if (el) el.scrollTop = el.scrollHeight;
+      }, [transcript.length, tab]);
+
+      const renderRow = (m, i) => {
+        const role = m && m.role;
+        const label = ROLE_LABELS[role] || role || '消息';
+        const color = ROLE_COLORS[role] || C.labelSecondary;
+        const roleKey = (role === 'assistant' || role === 'task' || role === 'agent' || role === 'error' || role === 'user')
+          ? role : 'other';
+        return h('div', {
+          key: i,
+          className: 'ofish-msg ofish-msg--' + roleKey,
+        },
+          h('div', { className: 'ofish-msg-role', style: { color } },
+            h('span', { className: 'ofish-msg-dot', style: { background: color } }),
+            label,
+          ),
+          h('div', { className: 'ofish-msg-text' },
+            m && m.text != null ? String(m.text) : ''),
+        );
+      };
+      const rows = transcript.map((m, i) => renderRow(m, i));
+      // 对话 tab 只显示 omni 自己的最新一条回复：仅取最近一条 role 为 assistant 且有文本的消息，
+      // 不显示 DSH agent 结果，也不回退到 agent/task/error 等其他 role。
+      const latestReply = (() => {
+        for (let i = transcript.length - 1; i >= 0; i--) {
+          const m = transcript[i];
+          if (!m || m.role !== 'assistant') continue;
+          if (typeof m.text !== 'string' || m.text.trim() === '') continue;
+          return m;
+        }
+        return null;
+      })();
+
+      const tabBtn = (key, label) => h('button', {
+        key, type: 'button', role: 'tab', 'aria-selected': tab === key,
+        className: 'ofish-tab' + (tab === key ? ' is-active' : ''),
+        onClick: () => setTab(key),
+      }, label);
+
+      const topBar = h('header', { className: 'ofish-header' },
+        h('div', { className: 'ofish-header-top' },
+          h('button', {
+            type: 'button', className: 'ofish-icon-btn',
+            title: '返回对话', 'aria-label': '返回对话',
+            onClick: () => setTab('chat'),
+          }, iconBack(17)),
+          h('div', { className: 'ofish-title-wrap' },
+            h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'),
+            h('div', { className: 'ofish-subtitle' }, connected ? '实时通话进行中' : '全模态实时对话'),
+          ),
+          h('div', { className: 'ofish-header-actions' },
+            h('button', {
+              type: 'button', className: 'ofish-lang-btn',
+              title: '切换通话语言（当前：' + langLabel + '）',
+              'aria-label': '切换通话语言，当前' + langLabel,
+              onClick: () => setLang((v) => (v === 'zh' ? 'en' : 'zh')),
+            },
+              iconGlobe(13),
+              h('span', null, langLabel),
+              iconChevron(10),
+            ),
+          ),
+        ),
+        h('div', { className: 'ofish-tabs', role: 'tablist' },
+          tabBtn('chat', '对话'),
+          tabBtn('messages', '消息详情'),
+          tabBtn('settings', '设置'),
+        ),
+      );
+
+      const orbArea = h('div', { className: 'ofish-orb-area' },
+        h('div', { className: 'ofish-orb-wrap' + (connected ? ' is-live' : '') },
+          h('div', { className: 'ofish-orb-glow', style: { borderRadius: '50%' } }),
+          h('div', { className: 'ofish-orb-ring', style: { clipPath: 'circle(closest-side at 50% 50%)' } }),
+          h('div', { className: 'ofish-orb', style: { clipPath: 'circle(closest-side at 50% 50%)', borderRadius: '50%' } },
+            h('div', { className: 'ofish-orb-wave' }),
+          ),
+        ),
+        h('div', { className: 'ofish-status' },
+          h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }),
+          h('span', null, statusLabel),
+        ),
+      );
+
+      const emptyState = h('div', { className: 'ofish-empty' },
+        h('div', { className: 'ofish-empty-icon' }, iconChat(20)),
+        h('div', { className: 'ofish-empty-title' }, '准备就绪，开始对话吧'),
+        h('div', { className: 'ofish-empty-desc' },
+          '点击下方“开始视频通话”，omni 会实时聆听，并把语音转写与委派任务显示在这里。'),
+        h('div', { className: 'ofish-empty-pills' },
+          h('span', { className: 'ofish-pill' }, '语言 · ' + langLabel),
+          h('span', { className: 'ofish-pill' }, video ? '视频模式' : '语音模式'),
+          h('span', { className: 'ofish-pill' }, quality === 'hd' ? '高清' : '普通'),
+        ),
+      );
+
+      const latestReplyBlock = latestReply
+        ? h('div', { className: 'ofish-latest-reply' },
+            h('div', { className: 'ofish-latest-reply-role' },
+              ROLE_LABELS[latestReply.role] || '最新回复',
+            ),
+            h('div', { className: 'ofish-latest-reply-text' }, String(latestReply.text)),
+          )
+        : emptyState;
+
+      const chatPane = h('div', { className: 'ofish-chat ofish-chat--center' },
+        h('div', { className: 'ofish-chat-group' }, orbArea, latestReplyBlock),
+      );
+
+      const emptyMessages = h('div', { className: 'ofish-empty' },
+        h('div', { className: 'ofish-empty-icon' }, iconChat(20)),
+        h('div', { className: 'ofish-empty-title' }, '暂无消息'),
+        h('div', { className: 'ofish-empty-desc' }, 'omni 的对话、委派任务与 agent 结果都会显示在这里。'),
+      );
+      const messagesPane = h('div', { className: 'ofish-chat' },
+        taskList,
+        rows.length > 0
+          ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows)
+          : emptyMessages,
+      );
+
+      const settingsPane = h('div', { className: 'ofish-settings ofish-scroll' },
+        h(Section, { title: '服务连接' },
+          h('div', { className: 'ofish-field' },
+            h('div', { className: 'ofish-field-label' }, '实时端点 endpoint'),
+            h('input', {
+              type: 'text', readOnly: true, spellCheck: false,
+              className: 'ofish-input ofish-input--readonly',
+              value: config.endpoint || '', placeholder: '未配置 endpoint',
+            }),
+          ),
+        ),
+        h(Section, {
+          title: 'API Key',
+          extra: h('span', { className: 'ofish-tag' + (config.hasKey ? ' is-ok' : '') },
+            config.hasKey ? '已配置' : '未配置'),
+        },
+          h('div', { className: 'ofish-inline' },
+            h('input', {
+              type: 'password', autoComplete: 'new-password', spellCheck: false,
+              className: 'ofish-input',
+              style: { flex: 1, minWidth: 0 },
+              value: keyValue,
+              placeholder: config.hasKey ? '已配置，输入新 Key 可覆盖' : '输入 API Key',
+              onChange: (e) => { setKeyValue(e.target.value); setKeyMsg(null); },
+            }),
+            h('button', {
+              type: 'button', disabled: savingKey || !keyValue, onClick: saveKey,
+              className: 'ofish-btn ofish-btn--primary',
+            }, savingKey ? '保存中…' : '保存'),
+          ),
+          keyMsg ? h('div', {
+            className: 'ofish-inline-msg ' + (keyMsg.ok ? 'is-ok' : 'is-err'),
+          }, keyMsg.text) : null,
+        ),
+        h(Section, {
+          title: '声音',
+          extra: h('span', { className: 'ofish-tag' }, voiceRef.trim() === '' ? '默认音色' : '自定义参考音频'),
+        },
+          h('div', { className: 'ofish-field' },
+            h('div', { className: 'ofish-field-label' }, '默认音色语言（ref_audio_lang）'),
+            h(Segmented, {
+              value: voiceLang,
+              options: [{ value: 'zh', label: '中文 zh' }, { value: 'en', label: 'English en' }],
+              onChange: (v) => { setVoiceLang(v); setVoiceMsg(null); },
+            }),
+          ),
+          h('div', { className: 'ofish-field' },
+            h('div', { className: 'ofish-field-label' }, '参考音频 WAV 路径（可选）'),
+            h('input', {
+              type: 'text', spellCheck: false, className: 'ofish-input',
+              value: voiceRef,
+              placeholder: '/path/to/voice.wav（留空 = 默认音色）',
+              onChange: (e) => { setVoiceRef(e.target.value); setVoiceMsg(null); },
+            }),
+            h('div', { className: 'ofish-help' },
+              '需为 16kHz 单声道 PCM16 WAV；作为 session.init 的 tts_prompt_audio 发送，由模型按该音色合成语音。留空 = 只用 ref_audio_lang 的 zh/en 预置音色。托管端点是否接受 tts_prompt_audio 需实测；保存后下次开始通话生效。'),
+          ),
+          h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } },
+            h('button', {
+              type: 'button', disabled: savingVoice, onClick: saveVoice,
+              className: 'ofish-btn ofish-btn--primary',
+            }, savingVoice ? '保存中…' : '保存'),
+          ),
+          voiceMsg ? h('div', {
+            className: 'ofish-inline-msg ' + (voiceMsg.ok ? 'is-ok' : 'is-err'),
+          }, voiceMsg.text) : null,
+        ),
+        h(Section, {
+          title: '系统提示词',
+          extra: h('span', { className: 'ofish-tag' }, (config.defaultSystemPrompt && sysPrompt === config.defaultSystemPrompt) || sysPrompt.trim() === '' ? '默认' : '自定义'),
+        },
+          h('div', { className: 'ofish-help' }, '当前框内就是生效的提示词（默认已填入，可直接改）；保存后在下次开始通话时生效。'),
+          h('textarea', {
+            className: 'ofish-input',
+            rows: 8,
+            spellCheck: false,
+            style: { width: '100%', resize: 'vertical', minHeight: 150, lineHeight: 1.5 },
+            value: sysPrompt,
+            placeholder: config.defaultSystemPrompt || '输入系统提示词',
+            onChange: (e) => { setSysPrompt(e.target.value); setSysMsg(null); },
+          }),
+          h('div', { className: 'ofish-inline', style: { marginTop: 8, gap: 8 } },
+            h('button', {
+              type: 'button', disabled: savingSys, onClick: () => saveSystemPrompt(sysPrompt),
+              className: 'ofish-btn ofish-btn--primary',
+            }, savingSys ? '保存中…' : '保存'),
+            h('button', {
+              type: 'button', disabled: savingSys,
+              onClick: () => saveSystemPrompt(''),
+              className: 'ofish-btn',
+            }, '恢复默认'),
+          ),
+          sysMsg ? h('div', {
+            className: 'ofish-inline-msg ' + (sysMsg.ok ? 'is-ok' : 'is-err'),
+          }, sysMsg.text) : null,
+          h('details', { className: 'ofish-help', style: { marginTop: 8 } },
+            h('summary', { style: { cursor: 'pointer' } }, '查看默认提示词'),
+            h('pre', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '6px 0 0', fontSize: 11, lineHeight: 1.5 } }, String(config.defaultSystemPrompt || '')),
+          ),
+        ),
+        h(Section, { title: '麦克风与摄像头权限' },
+          h('div', { className: 'ofish-help' },
+            '声音和视频录制默认开启。若被系统或浏览器拒绝，请在地址栏站点权限或系统「隐私与安全性」中允许访问后点「重试授权」。'),
+          IS_DESKTOP ? h('button', {
+            type: 'button', onClick: openInBrowser,
+            className: 'ofish-btn ofish-btn--primary',
+          }, '在浏览器中打开（启用摄像头）') : null,
+        ),
+        h('div', { className: 'ofish-footnote' },
+          iconLock(12),
+          h('span', null, 'API Key 存于 DSH 凭据库，不写入配置文件'),
+        ),
+      );
+
+      const bottomBar = tab === 'chat' ? h('div', { className: 'ofish-bottom' },
+        lastError ? h('div', { className: 'ofish-error' },
+          iconAlert(14),
+          h('span', null, String(lastError)),
+          avError ? h('button', {
+            type: 'button', className: 'ofish-lang-btn', onClick: retryAv,
+          }, '重试授权') : null,
+        ) : null,
+        h('div', { className: 'ofish-controls' },
+          h('div', { className: 'ofish-ctrl' },
+            h('span', { className: 'ofish-ctrl-label' }, iconCamera(13), h('span', null, '摄像头')),
+            h(Switch, { checked: video, onChange: setVideo, label: '摄像头' }),
+          ),
+          h('div', { className: 'ofish-ctrl' },
+            h('span', { className: 'ofish-ctrl-label' }, '清晰度'),
+            h(Segmented, {
+              value: quality, compact: true,
+              options: [{ value: 'sd', label: '普通' }, { value: 'hd', label: '高清' }],
+              onChange: setQuality,
+            }),
+          ),
+        ),
+        h('button', {
+          type: 'button', onClick: onMainClick, disabled: starting,
+          'aria-busy': starting,
+          className: 'ofish-cta',
+        },
+          starting ? h('span', { className: 'ofish-spinner' })
+            : (connected ? iconStop(15) : iconVideo(16)),
+          connected ? '结束通话' : '开始视频通话',
+        ),
+      ) : null;
+
+      return h('div', {
+        className: 'ofish-root',
+        style: {
+          display: 'flex', flexDirection: 'column', flex: 1,
+          height: '100%', minHeight: 0, overflow: 'hidden',
+        },
+      }, h('style', null, CSS), topBar, tab === 'chat' ? chatPane : tab === 'messages' ? messagesPane : settingsPane, bottomBar);
+    }
+
+    function OmniFishTitle() {
+      return h('div', { style: { fontSize: 13, fontWeight: 600 } }, 'omni-fish');
+    }
+
+    return {
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+      apply(ctx) {
+        const t = ctx.locale.bind('omniFish');
+        ctx.effect(() => ctx.locale.register('omniFish', {
+          zh: { 'tab.title': 'omni-fish', 'guide.title': 'omni-fish', 'guide.description': 'MiniCPM-o 全模态前台 + DeepSeek Harness agent 后台' },
+          en: { 'tab.title': 'omni-fish', 'guide.title': 'omni-fish', 'guide.description': 'MiniCPM-o omni foreground with a DeepSeek Harness agent backend' },
+        }), 'omni-fish.locale');
+
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID, kind: KIND, multiple: false, priority: 'extension', title: () => t('tab.title'),
+          guide: [{ id: 'open', order: 10, title: () => t('guide.title'), description: () => t('guide.description') }],
+        }), 'omni-fish.tab-type');
+
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab', key: ID, locale: 'omniFish',
+        }, OmniFishBody)), 'omni-fish.body');
+
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title', key: ID,
+        }, OmniFishTitle)), 'omni-fish.title');
+      },
+    };
+  },
+});

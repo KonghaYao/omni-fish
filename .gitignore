@@ -1,0 +1,5 @@
+node_modules/
+.omni-history.json
+.omni-prefs.json
+*.tmp
+.DS_Store

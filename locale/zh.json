@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "omni-fish",
+    "description": "MiniCPM-o 全模态前台 + DeepSeek Harness agent 后台，自闭合插件。",
+    "detail": "docs/DETAIL.md"
+  }
+}

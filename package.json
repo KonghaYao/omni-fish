@@ -1,0 +1,57 @@
+{
+  "name": "@konghaoyao/omni-fish",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MiniCPM-o 5.5 realtime omni foreground with a DeepSeek Harness agent backend, packaged as a self-contained DSH plugin bundle.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "minicpm-o",
+    "omni-modal",
+    "voice-agent",
+    "realtime",
+    "plugin"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KonghaYao/omni-fish.git"
+  },
+  "homepage": "https://github.com/KonghaYao/omni-fish#readme",
+  "bugs": {
+    "url": "https://github.com/KonghaYao/omni-fish/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "lib/*.js",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}

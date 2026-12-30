@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "omni-fish",
+    "description": "MiniCPM-o omni foreground with a DeepSeek Harness agent backend, self-contained.",
+    "detail": "docs/DETAIL.md"
+  }
+}

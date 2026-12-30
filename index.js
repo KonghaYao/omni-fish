@@ -1,0 +1,880 @@
+/**
+ * omni-fish — host half：MiniCPM-o 前台（semantic-v5）↔ DSH 主窗口 agent 的对接核心。
+ *
+ * 不装整个 CPM-o-Desktop core 的重原生依赖。只做两件事：
+ *  1. 连 MiniCPM-o 5.5 实时 WebSocket（Authorization: Bearer + map.realtime 子协议）；
+ *  2. 收到 `delegate_task` 工具调用 → 交给 DSH 主窗口 agent（进程内）→ 结果回填 input.tool_result。
+ * 右侧面板（client.js）负责采集麦克风/摄像头、播放 omni 语音。
+ */
+import { readFile, writeFile, rename } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { MiniCpmClient, loadWsModule } from './lib/minicpm-client.js';
+import { createDshBridge } from './lib/dsh-bridge.js';
+
+/** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
+export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents'];
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PREFS_PATH = join(HERE, '.omni-prefs.json');
+const HISTORY_PATH = join(HERE, '.omni-history.json');
+const HISTORY_TRANSCRIPT_LIMIT = 400;
+const HISTORY_TASK_LIMIT = 30;
+
+/** 上行：16kHz mono PCM16，1 unit = 1s。 */
+const INPUT_UNIT_BYTES = 16000 * 2;
+/** 视频槽占位帧：1×1 纯黑 JPEG（base64，不含 data: 前缀，来自 CPM-o-Desktop unit-framer.ts）。 */
+const VIDEO_PLACEHOLDER_JPEG =
+  '/9j/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AKoH/2Q==';
+
+const DEFAULT_SYSTEM_PROMPT = [
+  '你是 omni-fish 的 MiniCPM-o 前台助手，负责实时语音/视频对话。',
+  '你有一个 delegate_task 工具，把任务交给后台的 DeepSeek Harness agent（它几乎什么都能做：查资料、联网搜索、读写文件、写代码、改配置、跑命令、操作本机/设备、跨应用操作、调用工具、多步推理与复杂分析、修 bug、部署、生成内容）。',
+  'delegate_task 默认是把需求「插话」进主 agent 执行（主任务），可以反复增量追加需求或修改要求；主任务是持续的主线，不必等上一次结束。',
+  '如果希望某个任务独立执行（由主 agent 的 subagent 独立跑、不打扰主线），就在 message 里写明「独立执行」这几个字——主 agent 会据此调起 subagent 执行；可以同时开多个独立任务。',
+  '带 task_id 再调用 delegate_task，可以把新的要求/修改词追加到该任务上：主任务继续插话给主 agent，独立任务发给对应 subagent 继续执行。可以同时有多个独立任务和主任务；task_id 返回在工具结果末尾。',
+  '主任务被受理后 delegate_task 会立刻返回“已插入主任务执行”；主 agent 真正完成后，你会收到一条以【后台任务结果 task_id】开头的消息——收到后直接用自然口语把结论说给用户听。',
+  '原则：凡是「外部工作」——任何需要在电脑或现实里查、改、做、产出一件事的任务——一律用 delegate_task 分配，不要自己假装完成，也不要只凭已有知识硬答。',
+  '你只负责听（麦克风）、看（摄像头）、说话、简单闲聊和即时问答。',
+  '分配后先告诉用户“已交给后台处理”，等 agent 返回结果后把它的结论自然地说给用户听。工具结果末尾的 [task_id: ...] 只用于后续追加引用，不要念给用户。',
+].join('\n');
+
+const DELEGATE_TASK_TOOL = {
+  type: 'function',
+  function: {
+    name: 'delegate_task',
+    description: '把任务交给后台的 DeepSeek Harness agent 执行，支持增量追加。默认把要求插话进主 agent 执行（主任务，可反复追加）；如果 message 里写明「独立执行」，则调起主 agent 的 subagent 独立执行（可同时多个独立任务）。带 task_id 再调用可在原任务上追加/修改要求。返回结果与 [task_id: ...]。',
+    parameters: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', description: '任务描述，或对该任务的追加/修改要求。' },
+        task_id: { type: 'string', description: '可选：要追加/修改的已有任务 id（由之前 delegate_task 结果末尾返回）。省略时：主任务模式下追加到当前主任务；独立任务模式下新建独立任务。' },
+      },
+      required: ['message'],
+    },
+  },
+};
+
+const jsonResponse = (body, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+
+const readJson = (req) =>
+  new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      try { resolve(chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { resolve({}); }
+    });
+    req.on('error', () => resolve({}));
+  });
+
+const sendJson = (res, body, status = 200) => {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(body));
+};
+
+export function apply(ctx, config = {}) {
+  const endpoint = typeof config.endpoint === 'string' ? config.endpoint : (typeof config.url === 'string' ? config.url : '');
+  const keyRef = typeof config.apiKeyRef === 'string' && config.apiKeyRef.trim() !== '' ? config.apiKeyRef.trim() : 'MINICPM_O_API_KEY';
+  const prefs = {
+    lang: config.refAudioLang === 'en' ? 'en' : 'zh',
+    refAudioLang: config.refAudioLang === 'en' ? 'en' : 'zh',
+    voiceRef: typeof config.voiceRef === 'string' ? config.voiceRef : '',
+    video: config.video !== false,
+    tools: config.tools !== false,
+    quality: config.quality === 'hd' ? 'hd' : 'sd',
+    systemPrompt: typeof config.systemPrompt === 'string' ? config.systemPrompt : '',
+  };
+  try {
+    const saved = JSON.parse(readFileSync(PREFS_PATH, 'utf8'));
+    if (saved && typeof saved.systemPrompt === 'string') prefs.systemPrompt = saved.systemPrompt;
+    if (saved && (saved.refAudioLang === 'en' || saved.refAudioLang === 'zh')) {
+      prefs.refAudioLang = saved.refAudioLang; prefs.lang = saved.refAudioLang;
+    } else if (saved && (saved.lang === 'en' || saved.lang === 'zh')) {
+      prefs.refAudioLang = saved.lang; prefs.lang = saved.lang;
+    }
+    if (saved && typeof saved.voiceRef === 'string') prefs.voiceRef = saved.voiceRef;
+  } catch { /* 无本地偏好或解析失败：用默认值 */ }
+  const defaultSystemPrompt = typeof config.systemPrompt === 'string' && config.systemPrompt !== '' ? config.systemPrompt : DEFAULT_SYSTEM_PROMPT;
+  const effectiveSystemPrompt = () => (prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt);
+
+  const VOICE_REF_MAX_BYTES = 32 * 1024 * 1024;
+
+  /** 读取并校验参考音频 WAV（16kHz 单声道 PCM16），返回 base64；路径空返回 ''。 */
+  const readVoiceRefBase64 = (rawPath) => {
+    const file = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (file === '') return '';
+    let stat;
+    try { stat = statSync(file); } catch { throw new Error('参考音频文件不存在或无法读取：' + file); }
+    if (!stat.isFile()) throw new Error('参考音频路径不是文件：' + file);
+    if (stat.size > VOICE_REF_MAX_BYTES) throw new Error('参考音频文件过大（上限 32 MB）：' + file);
+    const buf = readFileSync(file);
+    if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+      throw new Error('参考音频不是有效的 WAV 文件（需要 16kHz 单声道 PCM16 WAV）：' + file);
+    }
+    let off = 12;
+    let fmt = null;
+    while (off + 8 <= buf.length) {
+      const id = buf.toString('ascii', off, off + 4);
+      const size = buf.readUInt32LE(off + 4);
+      if (id === 'fmt ') { fmt = buf.subarray(off + 8, Math.min(buf.length, off + 8 + size)); break; }
+      off += 8 + size + (size % 2);
+    }
+    if (!fmt || fmt.length < 16) throw new Error('参考音频缺少 fmt 块：' + file);
+    const audioFormat = fmt.readUInt16LE(0);
+    const channels = fmt.readUInt16LE(2);
+    const sampleRate = fmt.readUInt32LE(4);
+    const bitsPerSample = fmt.readUInt16LE(14);
+    if (audioFormat !== 1 || channels !== 1 || sampleRate !== 16000 || bitsPerSample !== 16) {
+      throw new Error(`参考音频需为 16kHz 单声道 PCM16 WAV（当前 format=${audioFormat} channels=${channels} sampleRate=${sampleRate} bits=${bitsPerSample}）：${file}`);
+    }
+    return buf.toString('base64');
+  };
+
+  const savePrefsFile = async () => {
+    await writeFile(PREFS_PATH, JSON.stringify({
+      systemPrompt: prefs.systemPrompt,
+      refAudioLang: prefs.refAudioLang,
+      voiceRef: prefs.voiceRef,
+    }, null, 2), 'utf8');
+  };
+
+  const state = { status: 'idle', connected: false, transcript: [], tasks: [], lastError: null, inflight: 0, taskSeq: 0, mainTaskId: null };
+  try {
+    const savedHistory = JSON.parse(readFileSync(HISTORY_PATH, 'utf8'));
+    if (savedHistory && typeof savedHistory === 'object') {
+      if (Array.isArray(savedHistory.transcript)) {
+        state.transcript = savedHistory.transcript
+          .filter((m) => m && typeof m === 'object' && typeof m.role === 'string' && typeof m.text === 'string')
+          .slice(-HISTORY_TRANSCRIPT_LIMIT)
+          .map((m) => ({ ...m }));
+      }
+      if (Array.isArray(savedHistory.tasks)) {
+        state.tasks = savedHistory.tasks
+          .filter((t) => t && typeof t === 'object' && typeof t.id === 'string')
+          .slice(-HISTORY_TASK_LIMIT)
+          .map((t) => {
+            const interrupted = t.status === 'running';
+            return {
+              ...t,
+              amendments: Array.isArray(t.amendments) ? t.amendments.slice() : [],
+              pending: 0,
+              activation: null,
+              controller: null,
+              status: interrupted ? 'error' : t.status,
+              error: interrupted ? (t.error || '已中断（插件重载或 DSH 重启）') : t.error,
+              progress: interrupted ? '' : t.progress,
+              finishedAt: interrupted ? (t.finishedAt || Date.now()) : t.finishedAt,
+            };
+          });
+      }
+      if (typeof savedHistory.taskSeq === 'number' && Number.isFinite(savedHistory.taskSeq)) state.taskSeq = savedHistory.taskSeq;
+      if (typeof savedHistory.mainTaskId === 'string') state.mainTaskId = savedHistory.mainTaskId;
+    }
+  } catch { /* 首次启动或历史损坏：忽略，等待写入新历史 */ }
+  const bridge = createDshBridge(ctx);
+  let client = null;
+  let audioUnits = 0;
+  let activeSessionId = '';
+
+  // ---- 历史持久化（transcript / tasks；debounce + 原子写） ----
+  let historyTimer = null;
+  let historyWriting = false;
+  let historyDirty = false;
+
+  const historySnapshot = () => ({
+    version: 1,
+    savedAt: Date.now(),
+    transcript: state.transcript.slice(-HISTORY_TRANSCRIPT_LIMIT),
+    tasks: state.tasks.slice(-HISTORY_TASK_LIMIT).map((t) => ({
+      id: t.id, kind: t.kind, task: t.task,
+      amendments: Array.isArray(t.amendments) ? t.amendments.slice() : [],
+      status: t.status, step: t.step, progress: t.progress,
+      startedAt: t.startedAt, finishedAt: t.finishedAt,
+      result: t.result, error: t.error,
+      childId: t.childId, childName: t.childName,
+    })),
+    taskSeq: state.taskSeq,
+    mainTaskId: state.mainTaskId,
+  });
+
+  const writeHistory = async () => {
+    if (historyWriting) { historyDirty = true; return; }
+    historyWriting = true;
+    try {
+      const body = JSON.stringify(historySnapshot(), null, 2);
+      const tmp = HISTORY_PATH + '.' + process.pid + '.tmp';
+      await writeFile(tmp, body, 'utf8');
+      await rename(tmp, HISTORY_PATH);
+    } catch (error) {
+      console.warn('omni-fish: 历史持久化失败', error);
+    } finally {
+      historyWriting = false;
+      if (historyDirty) { historyDirty = false; scheduleHistoryWrite(); }
+    }
+  };
+
+  const scheduleHistoryWrite = () => {
+    if (historyTimer !== null) return;
+    historyTimer = setTimeout(() => {
+      historyTimer = null;
+      void writeHistory();
+    }, 600);
+    if (typeof historyTimer.unref === 'function') historyTimer.unref();
+  };
+
+  // ---- 浏览器 ⇄ host 音视频通道 ----
+  const audioClients = new Set();
+  const audioStates = new WeakMap();
+  let currentVideoFrame = null;
+  let activeVideo = false;
+  let wss = null;
+  const disposers = [];
+
+  const credentials = () => ctx.credentials;
+
+  const resolveApiKey = async () => {
+    try {
+      const hit = await credentials()?.resolve?.(keyRef);
+      if (hit && typeof hit.value === 'string' && hit.value !== '') return hit.value;
+    } catch { /* 继续回退 */ }
+    return process.env[keyRef] ?? '';
+  };
+
+  /** 本机浏览器可访问的 Web GUI 地址（带一次性登录 token，供外部浏览器使用摄像头/麦克风）。 */
+  const browserUrl = () => {
+    const webApp = ctx.webApp;
+    const connection = ctx.connection;
+    const base = String(webApp?.getAdvertisedUrl?.() ?? ctx.webServer?.getOrigin?.() ?? '').replace(/\/$/, '');
+    if (base === '') throw new Error('当前环境不提供浏览器访问地址');
+    const url = connection?.authenticatedUrl?.(`${base}/`);
+    if (typeof url !== 'string' || url === '') throw new Error('无法生成浏览器访问地址');
+    return url;
+  };
+
+  const HISTORY_INJECT_MAX_ITEMS = 20;
+  const HISTORY_INJECT_MAX_CHARS = 6000;
+  const HISTORY_ROLE_LABELS = { user: '用户', assistant: 'omni', task: '用户需求/委派任务', agent: '后台结果', error: '错误' };
+
+  /** 把已有对话历史转成可注入 session.init system.segments 的文本（最近 N 条，字符上限）。 */
+  const transcriptForInit = () => {
+    const entries = state.transcript.filter((m) => m && typeof m.text === 'string' && m.text.trim() !== '');
+    const lines = [];
+    let chars = 0;
+    for (let i = entries.length - 1; i >= 0 && lines.length < HISTORY_INJECT_MAX_ITEMS; i--) {
+      const m = entries[i];
+      const label = HISTORY_ROLE_LABELS[m.role] || m.role || '消息';
+      const text = String(m.text).trim();
+      const line = `[${label}] ${text}`;
+      if (chars + line.length + 1 > HISTORY_INJECT_MAX_CHARS) {
+        if (lines.length === 0) {
+          // 单条超长：截断到上限内，保证至少有最近一条上下文
+          const clipped = line.slice(0, HISTORY_INJECT_MAX_CHARS);
+          lines.unshift(clipped);
+          chars += clipped.length + 1;
+        }
+        break;
+      }
+      lines.unshift(line);
+      chars += line.length + 1;
+    }
+    if (lines.length === 0) return '';
+    return '以下是本对话此前的记录（按时间顺序），请据此保持上下文连贯：\n' + lines.join('\n');
+  };
+
+  const buildInit = (opts) => {
+    if (config.init !== undefined && config.init !== null && typeof config.init === 'object') return config.init;
+    const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
+    const historyText = transcriptForInit();
+    if (historyText !== '') segments.push({ kind: 'text', text: historyText });
+    const init = {
+      protocol_version: '5',
+      input_mode: opts.video ? 'omni' : 'audio',
+      mode: 'full_duplex',
+      fc_duplex: opts.tools === true,
+      generate_audio: true,
+      system: {
+        segments,
+        tools: opts.tools === true ? [DELEGATE_TASK_TOOL] : [],
+      },
+      config: { decoding_policy: typeof config.decodingPolicy === 'string' ? config.decodingPolicy : 'raise_protocol_error' },
+    };
+    if (typeof opts.ttsPromptAudio === 'string' && opts.ttsPromptAudio !== '') init.tts_prompt_audio = opts.ttsPromptAudio;
+    return init;
+  };
+
+  const buildUrl = (opts) => {
+    if (endpoint === '') return '';
+    const url = new URL(endpoint);
+    url.searchParams.set('mode', opts.video ? 'omni' : 'audio');
+    const lang = (opts.refAudioLang === 'en' || opts.refAudioLang === 'zh') ? opts.refAudioLang : (opts.lang === 'en' ? 'en' : 'zh');
+    url.searchParams.set('ref_audio_lang', lang);
+    return url.toString();
+  };
+
+  const push = (entry) => {
+    state.transcript.push(entry);
+    if (state.transcript.length > HISTORY_TRANSCRIPT_LIMIT) state.transcript.splice(0, state.transcript.length - HISTORY_TRANSCRIPT_LIMIT);
+    scheduleHistoryWrite();
+  };
+
+  const getSubagents = () => {
+    try {
+      const hit = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined;
+      if (hit !== undefined && hit !== null) return hit;
+    } catch { /* 忽略 */ }
+    try { return ctx.subagents; } catch { return undefined; }
+  };
+
+  const pickSubagentProvider = (subagents) => {
+    for (const candidate of ['spawn', 'fork', 'acp', 'sdk']) {
+      try { if (typeof subagents?.getProvider === 'function' && subagents.getProvider(candidate)) return candidate; } catch { /* 继续 */ }
+    }
+    return 'spawn';
+  };
+
+  const subagentOutputText = (result) => {
+    const blocks = Array.isArray(result?.output) ? result.output : [];
+    const text = blocks
+      .filter((b) => b && typeof b.text === 'string' && (b.type === 'text' || b.type === undefined))
+      .map((b) => b.text)
+      .join('\n')
+      .trim();
+    if (text !== '') return text;
+    if (result && result.structured !== undefined) {
+      try { return JSON.stringify(result.structured); } catch { /* 忽略 */ }
+    }
+    return '';
+  };
+
+  const newTaskEntry = (kind, message) => {
+    state.taskSeq = (state.taskSeq || 0) + 1;
+    const entry = {
+      id: (kind === 'main' ? 'main-' : 'task-') + state.taskSeq,
+      kind, task: message, amendments: [], status: 'running', step: 0, progress: '',
+      startedAt: Date.now(), finishedAt: null, result: '', error: null,
+      pending: 0, childId: null, childName: null, activation: null, controller: null,
+    };
+    state.tasks.push(entry);
+    if (state.tasks.length > HISTORY_TASK_LIMIT) {
+      const removed = state.tasks.splice(0, state.tasks.length - HISTORY_TASK_LIMIT);
+      for (const old of removed) {
+        try { if (old.activation && typeof old.activation.dispose === 'function') void old.activation.dispose(); } catch { /* 忽略 */ }
+      }
+    }
+    return entry;
+  };
+
+  const findTask = (refId) => {
+    if (refId === '') return null;
+    return state.tasks.find((t) => t.id === refId || t.childId === refId || t.childName === refId) || null;
+  };
+
+  // ---- 主任务异步结果交付：主 agent 的 assistant 流监听 + 回合结束（turn-stopping）交付 ----
+  let mainWatch = null;
+
+  const deliverMainResult = (text) => {
+    const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+    if (!entry || entry.kind !== 'main' || entry.status !== 'running') return false;
+    entry.status = 'done';
+    entry.result = text;
+    entry.progress = '';
+    entry.error = null;
+    entry.pending = 0;
+    entry.finishedAt = Date.now();
+    push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+    try { client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`); } catch { /* 忽略 */ }
+    scheduleHistoryWrite();
+    return true;
+  };
+
+  const ensureMainWatch = (agent) => {
+    if (mainWatch && mainWatch.agent === agent) return mainWatch;
+    if (mainWatch) {
+      try { mainWatch.dispose(); } catch { /* 忽略 */ }
+      mainWatch = null;
+    }
+    const handle = bridge.watchMain(agent, {
+      onProgress: (p) => {
+        const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+        if (!entry || entry.kind !== 'main' || entry.status !== 'running' || !p) return;
+        if (typeof p.step === 'number' && p.step > 0) entry.step = p.step;
+        if (typeof p.text === 'string') entry.progress = p.text.slice(-120);
+        scheduleHistoryWrite();
+      },
+      onResult: (text) => { deliverMainResult(text); },
+    });
+    mainWatch = { agent, dispose: handle.dispose };
+    return mainWatch;
+  };
+
+  const handleDelegateTask = async (ev) => {
+    let args = {};
+    try { args = JSON.parse(ev.arguments); } catch { /* 忽略非 JSON */ }
+    const message = typeof args.message === 'string' ? args.message.trim() : '';
+    const standalone = message.includes('独立执行');
+    const refId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+
+    state.inflight = (state.inflight || 0) + 1;
+    state.status = 'running-agent';
+
+    let entry = null;
+    let resultText = '';
+    let failure = null;
+
+    try {
+      if (message === '') throw new Error('delegate_task 的 message 为空');
+
+      entry = findTask(refId);
+      let created = false;
+      if (entry === null) {
+        if (standalone) {
+          entry = newTaskEntry('standalone', message);
+          created = true;
+        } else {
+          const current = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+          if (current && (current.status === 'running' || (current.pending || 0) > 0)) {
+            entry = current;
+          } else {
+            entry = newTaskEntry('main', message);
+            state.mainTaskId = entry.id;
+            created = true;
+          }
+        }
+      }
+
+      if (!created) entry.amendments.push(message);
+
+      // ===== 主任务：插话进主 agent 后立刻给 omni 返回受理结果；最终答复由 ensureMainWatch 的
+      // turn-stopping 监听异步交付（sendStandalone + transcript role: 'agent'）。 =====
+      if (entry.kind === 'main') {
+        entry.status = 'running';
+        entry.finishedAt = null;
+        entry.error = null;
+        entry.progress = '';
+        if (created) entry.startedAt = Date.now();
+
+        push({ role: 'task', text: created ? message : ('追加：' + message), ts: Date.now(), taskId: entry.id, kind: entry.kind });
+
+        const mainAgent = bridge.pickMainAgent(activeSessionId);
+        if (!mainAgent) throw new Error('没有可用的主 agent（主窗口会话未开启）');
+        ensureMainWatch(mainAgent);
+        bridge.steerNow(mainAgent, message);
+
+        client?.sendToolResult(ev.toolCallId, `已插入主任务执行 [task_id: ${entry.id}]，完成后会告知结果`);
+        scheduleHistoryWrite();
+        return;
+      }
+
+      // ===== 独立任务（subagent）：保持同步等待子 agent 结果 =====
+      entry.pending = (entry.pending || 0) + 1;
+      entry.status = 'running';
+      entry.finishedAt = null;
+      entry.error = null;
+
+      push({ role: 'task', text: created ? message : ('追加：' + message), ts: Date.now(), taskId: entry.id, kind: entry.kind });
+
+      const onProgress = (p) => {
+        if (!p) return;
+        if (typeof p.step === 'number' && p.step > 0) entry.step = p.step;
+        if (typeof p.text === 'string') entry.progress = p.text.slice(-120);
+        scheduleHistoryWrite();
+      };
+
+      const mainAgent = bridge.pickMainAgent(activeSessionId);
+      if (!mainAgent) throw new Error('没有可用的主 agent（主窗口会话未开启）');
+      const subagents = getSubagents();
+      if (!subagents) throw new Error('subagent 服务不可用');
+
+      if (created) {
+        if (typeof subagents.startActivation !== 'function') throw new Error('当前 DSH 不支持 subagent startActivation');
+        const controller = new AbortController();
+        entry.controller = controller;
+        const run = await subagents.startActivation({
+          provider: pickSubagentProvider(subagents),
+          label: message.replace(/\s+/g, ' ').slice(0, 40),
+          prompt: [{ type: 'text', text: message }],
+          parent: mainAgent,
+          signal: controller.signal,
+          delivery: 'caller',
+        });
+        entry.childId = run.childId;
+        entry.childName = run.name;
+        entry.activation = run;
+        const result = await run.result;
+        resultText = subagentOutputText(result);
+        if (resultText === '' && result && result.diagnostic) resultText = String(result.diagnostic);
+        if (resultText === '') resultText = '(subagent 未返回文本)';
+        if (result && result.stopReason && result.stopReason !== 'completed') {
+          resultText = '[' + String(result.stopReason) + '] ' + resultText;
+        }
+      } else {
+        if (!entry.childId) throw new Error('该独立任务没有可继续的子 agent');
+        const childAgent = ctx.agents?.get?.(entry.childId);
+        if (!childAgent) throw new Error('独立任务子 agent 当前不在线，无法追加；请在 message 中写明「独立执行」新建任务');
+        const waiter = bridge.watchTurn(childAgent, { onProgress });
+        const controller = entry.controller || new AbortController();
+        entry.controller = controller;
+        await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: message }], { signal: controller.signal });
+        waiter.watchIdle();
+        const text = await waiter.done;
+        resultText = text === '' ? '(subagent 未返回文本)' : text;
+      }
+    } catch (error) {
+      failure = error;
+    } finally {
+      state.inflight = Math.max(0, (state.inflight || 1) - 1);
+      if (state.inflight === 0) state.status = state.connected ? 'listening' : 'idle';
+    }
+
+    if (entry !== null) {
+      entry.pending = Math.max(0, (entry.pending || 1) - 1);
+      if (failure !== null) {
+        entry.error = String(failure?.message ?? failure);
+        if (entry.pending === 0) { entry.status = 'error'; entry.finishedAt = Date.now(); }
+      } else if (entry.pending === 0) {
+        entry.status = 'done';
+        entry.result = resultText;
+        entry.progress = '';
+        entry.finishedAt = Date.now();
+      }
+    }
+
+    if (failure !== null) {
+      const msg = String(failure?.message ?? failure);
+      client?.sendToolResult(ev.toolCallId, `任务失败：${msg}`);
+      push({ role: 'error', text: msg, ts: Date.now(), taskId: entry?.id });
+    } else {
+      const suffix = entry !== null ? `\n\n[task_id: ${entry.id}]` : '';
+      client?.sendToolResult(ev.toolCallId, (resultText || '(无返回文本)') + suffix);
+      push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now(), taskId: entry?.id });
+    }
+  };
+
+  const onEvent = async (ev) => {
+    if (ev.type === 'tool_call' && ev.name === 'delegate_task') {
+      // 不在这里 await：omni 可能在前一个任务未结束时继续增量追加需求或开独立任务。
+      void handleDelegateTask(ev);
+    } else if (ev.type === 'spoken') {
+      if (ev.text) push({ role: 'assistant', text: ev.text, ts: Date.now() });
+      if (typeof ev.audio === 'string' && ev.audio !== '') {
+        let audioBuffer = null;
+        try { audioBuffer = Buffer.from(ev.audio, 'base64'); } catch { /* 忽略 */ }
+        if (audioBuffer !== null) {
+          for (const sock of audioClients) {
+            if (sock.readyState === 1) {
+              try { sock.send(audioBuffer); } catch { /* 忽略 */ }
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const onSession = (ev) => {
+    if (ev.type === 'created') { state.connected = true; state.status = 'listening'; }
+    else if (ev.type === 'queue') { state.status = 'queue'; }
+    else if (ev.type === 'closed') { state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ev.reason ?? ''; }
+    else if (ev.type === 'error') { state.connected = false; state.status = 'idle'; state.lastError = ev.message ?? ''; }
+  };
+
+  const start = async (opts) => {
+    const url = buildUrl(opts);
+    if (url === '') throw new Error('未配置 MiniCPM-o endpoint');
+    const key = await resolveApiKey();
+    if (key === '') throw new Error('未配置 API Key（设置里填写后保存，存进 DSH 凭据库）');
+    const ttsPromptAudio = readVoiceRefBase64(typeof opts.voiceRef === 'string' ? opts.voiceRef : prefs.voiceRef);
+    if (client !== null) client.close();
+    state.lastError = null;
+    state.connected = false;
+    state.status = 'connecting';
+    audioUnits = 0;
+    activeSessionId = typeof opts.sessionId === 'string' ? opts.sessionId : '';
+    activeVideo = opts.video === true;
+    currentVideoFrame = null;
+    for (const sock of audioClients) {
+      const s = audioStates.get(sock);
+      if (s !== undefined) { s.buf = Buffer.alloc(0); s.forceListen = false; }
+    }
+    client = new MiniCpmClient({
+      url,
+      headers: { Authorization: `Bearer ${key}` },
+      protocols: ['map.realtime'],
+      onEvent,
+      onSession,
+    });
+    await client.connect(buildInit({ ...opts, ttsPromptAudio }));
+  };
+
+  const stop = () => {
+    client?.close();
+    client = null;
+    state.connected = false;
+    state.status = 'idle';
+    activeVideo = false;
+    currentVideoFrame = null;
+    activeSessionId = '';
+  };
+
+  const mergePrefs = (body) => {
+    if (body && typeof body === 'object') {
+      if (body.video === true || body.video === false) prefs.video = body.video;
+      if (body.lang === 'zh' || body.lang === 'en') { prefs.lang = body.lang; prefs.refAudioLang = body.lang; }
+      if (body.refAudioLang === 'zh' || body.refAudioLang === 'en') { prefs.refAudioLang = body.refAudioLang; prefs.lang = body.refAudioLang; }
+      if (typeof body.voiceRef === 'string') prefs.voiceRef = body.voiceRef.trim();
+      if (body.tools === true || body.tools === false) prefs.tools = body.tools;
+      if (body.quality === 'sd' || body.quality === 'hd') prefs.quality = body.quality;
+    }
+    return { ...prefs };
+  };
+
+  // ---- 音频/视频 WebSocket ----
+  const audioStateOf = (ws) => {
+    let s = audioStates.get(ws);
+    if (s === undefined) { s = { buf: Buffer.alloc(0), forceListen: false }; audioStates.set(ws, s); }
+    return s;
+  };
+
+  const ensureWss = async () => {
+    if (wss !== null) return wss;
+    const mod = await loadWsModule();
+    const Ctor = mod.WebSocketServer ?? mod.Server ?? (mod.default && mod.default.WebSocketServer);
+    if (typeof Ctor !== 'function') throw new Error('ws 包缺少 WebSocketServer');
+    wss = new Ctor({ noServer: true });
+    return wss;
+  };
+
+  const onAudioMessage = (ws, data, isBinary) => {
+    const stateOfSocket = audioStateOf(ws);
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (isBinary) {
+      // 麦克风 PCM16 16k → 攒满 1s unit 再发 input.append
+      stateOfSocket.buf = Buffer.concat([stateOfSocket.buf, buf]);
+      while (stateOfSocket.buf.length >= INPUT_UNIT_BYTES) {
+        const unit = stateOfSocket.buf.subarray(0, INPUT_UNIT_BYTES);
+        stateOfSocket.buf = stateOfSocket.buf.subarray(INPUT_UNIT_BYTES);
+        const opts = {};
+        if (stateOfSocket.forceListen) { opts.force_listen = true; stateOfSocket.forceListen = false; }
+        if (activeVideo) opts.video_frames = [currentVideoFrame ?? VIDEO_PLACEHOLDER_JPEG];
+        if (client !== null) audioUnits += 1;
+        client?.appendAudio(unit.toString('base64'), opts);
+      }
+      return;
+    }
+    let msg;
+    try { msg = JSON.parse(buf.toString('utf8')); } catch { return; }
+    if (msg === null || typeof msg !== 'object') return;
+    if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim() !== '') {
+      const text = msg.text.trim();
+      push({ role: 'user', text, ts: Date.now() });
+      client?.sendStandalone(msg.text);
+      if (msg.unit === true) {
+        const opts = { force_listen: true };
+        if (activeVideo) opts.video_frames = [currentVideoFrame ?? VIDEO_PLACEHOLDER_JPEG];
+        client?.appendAudio(Buffer.alloc(INPUT_UNIT_BYTES).toString('base64'), opts);
+      }
+    } else if (msg.type === 'video' && typeof msg.data === 'string' && msg.data !== '') {
+      currentVideoFrame = msg.data;
+    } else if (msg.type === 'interrupt') {
+      stateOfSocket.forceListen = true;
+    }
+  };
+
+  const register = (route) => {
+    try {
+      const dispose = ctx.webServer?.register?.(route);
+      if (typeof dispose === 'function') disposers.push(dispose);
+    } catch (error) { console.warn('omni-fish: 路由注册失败', error); }
+  };
+
+  const registerUpgrade = (route) => {
+    try {
+      const dispose = ctx.webServer?.registerUpgrade?.(route);
+      if (typeof dispose === 'function') disposers.push(dispose);
+    } catch (error) { console.warn('omni-fish: upgrade 路由注册失败', error); }
+  };
+
+  registerUpgrade({
+    path: '/api/omni-fish/v4/audio',
+    handler: (req, socket, head) => {
+      const rejection = ctx.connection?.requestRejection?.(req);
+      if (rejection !== undefined) { socket.destroy(); return; }
+      ensureWss().then((server) => {
+        server.handleUpgrade(req, socket, head, (ws) => {
+          audioClients.add(ws);
+          audioStateOf(ws);
+          ws.on('message', (data, isBinary) => onAudioMessage(ws, data, isBinary));
+          ws.on('close', () => audioClients.delete(ws));
+          ws.on('error', () => audioClients.delete(ws));
+        });
+      }).catch((error) => {
+        console.warn('omni-fish: audio WebSocket 升级失败', error);
+        try { socket.destroy(); } catch { /* 忽略 */ }
+      });
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/status',
+    resource: async () => jsonResponse({
+      status: state.status, connected: state.connected, endpoint: endpoint !== '',
+      transcript: state.transcript.slice(-50), tasks: state.tasks.slice(-20).map((t) => ({
+        id: t.id, task: t.task, kind: t.kind || 'main', amendments: Array.isArray(t.amendments) ? t.amendments.length : 0,
+        status: t.status, step: t.step, progress: t.progress,
+        startedAt: t.startedAt, finishedAt: t.finishedAt, error: t.error, result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
+      })), lastError: state.lastError, audioUnits, sessionId: activeSessionId,
+    }),
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/config',
+    resource: async () => jsonResponse({
+      endpoint, refAudioLang: prefs.refAudioLang, voiceRef: prefs.voiceRef, video: prefs.video, tools: prefs.tools, quality: prefs.quality,
+      hasKey: (await resolveApiKey()) !== '', keyRef,
+      systemPrompt: prefs.systemPrompt, defaultSystemPrompt,
+      voiceOptions: [
+        { value: 'zh', label: '中文（zh）' },
+        { value: 'en', label: 'English（en）' },
+      ],
+      voiceHint: 'semantic-v5 通过 ref_audio_lang 选择默认中/英文音色；voiceRef 是可选参考音频（16kHz 单声道 PCM16 WAV），会作为 session.init.tts_prompt_audio 发送，托管端点是否接受需实测。留空=默认音色。',
+    }),
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/start',
+    handler: async (req, res) => {
+      const body = await readJson(req);
+      const opts = mergePrefs(body);
+      opts.sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+      try {
+        await start(opts);
+        sendJson(res, { ok: true });
+      } catch (error) {
+        state.status = 'idle';
+        state.lastError = String(error?.message ?? error);
+        sendJson(res, { ok: false, error: state.lastError }, 500);
+      }
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/stop',
+    handler: async (_req, res) => { stop(); sendJson(res, { ok: true }); },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/key',
+    handler: async (req, res) => {
+      const body = await readJson(req);
+      const value = typeof body.value === 'string' ? body.value.trim() : '';
+      if (value === '') { sendJson(res, { ok: false, error: 'API Key 为空' }, 400); return; }
+      try {
+        const creds = credentials();
+        if (!creds || typeof creds.set !== 'function') { sendJson(res, { ok: false, error: '当前 profile 没有凭据服务' }, 500); return; }
+        await creds.set(keyRef, value);
+        sendJson(res, { ok: true });
+      } catch (error) {
+        sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+      }
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/voice',
+    handler: async (req, res) => {
+      const body = await readJson(req);
+      const nextLang = body.refAudioLang;
+      const nextRef = typeof body.voiceRef === 'string' ? body.voiceRef.trim() : prefs.voiceRef;
+      if (nextLang !== undefined && nextLang !== 'zh' && nextLang !== 'en') {
+        sendJson(res, { ok: false, error: 'refAudioLang 只能是 zh 或 en' }, 400); return;
+      }
+      if (nextRef !== '') {
+        try { readVoiceRefBase64(nextRef); }
+        catch (error) { sendJson(res, { ok: false, error: String(error?.message ?? error) }, 400); return; }
+      }
+      if (nextLang === 'zh' || nextLang === 'en') { prefs.refAudioLang = nextLang; prefs.lang = nextLang; }
+      prefs.voiceRef = nextRef;
+      try {
+        await savePrefsFile();
+        sendJson(res, { ok: true, refAudioLang: prefs.refAudioLang, voiceRef: prefs.voiceRef });
+      } catch (error) {
+        sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+      }
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/system-prompt',
+    handler: async (req, res) => {
+      const body = await readJson(req);
+      const value = typeof body.value === 'string' ? body.value : '';
+      prefs.systemPrompt = value.trim() === '' ? '' : value;
+      try {
+        await savePrefsFile();
+        sendJson(res, { ok: true });
+      } catch (error) {
+        sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+      }
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/browser-url',
+    resource: async () => {
+      try { return jsonResponse({ url: browserUrl() }); }
+      catch (error) { return jsonResponse({ error: String(error?.message ?? error) }, 500); }
+    },
+  });
+
+  register({
+    kind: 'exact', path: '/api/omni-fish/v4/open-browser',
+    handler: async (_req, res) => {
+      try {
+        const url = browserUrl();
+        const { spawn } = await import('node:child_process');
+        const launch = (cmd, args) => new Promise((resolve) => {
+          let settled = false;
+          const done = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+          try {
+            const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+            child.once('error', () => done(false));
+            child.once('exit', (code) => { try { child.unref(); } catch { /* 忽略 */ } done(code === 0); });
+            const timer = setTimeout(() => { try { child.unref(); } catch { /* 忽略 */ } done(true); }, 4000);
+            if (typeof timer.unref === 'function') timer.unref();
+          } catch { done(false); }
+        });
+        let ok = false;
+        if (process.platform === 'darwin') {
+          ok = await launch('open', ['-a', 'Google Chrome', url]);
+          if (!ok) ok = await launch('open', [url]);
+        } else if (process.platform === 'win32') {
+          ok = await launch('cmd', ['/c', 'start', '', url]);
+        } else {
+          ok = await launch('xdg-open', [url]);
+        }
+        if (!ok) throw new Error('未能启动浏览器');
+        sendJson(res, { ok: true });
+      } catch (error) {
+        sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+      }
+    },
+  });
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    stop();
+    for (const dispose of disposers) { try { dispose(); } catch { /* 忽略 */ } }
+    disposers.length = 0;
+    for (const ws of audioClients) { try { ws.close(); } catch { /* 忽略 */ } }
+    audioClients.clear();
+    try { wss?.close(); } catch { /* 忽略 */ }
+    wss = null;
+  };
+  if (typeof ctx.effect === 'function') ctx.effect(() => cleanup, 'omni-fish: cleanup');
+  if (typeof ctx.on === 'function') ctx.on('dispose', cleanup);
+}

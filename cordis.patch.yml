@@ -1,0 +1,17 @@
+# omni-fish bundle patch: one host row that mounts the whole plugin.
+- insert:
+    - id: omni-fish
+      name: '@konghaoyao/omni-fish'
+      config:
+        # MiniCPM-o 5.5 realtime endpoint (semantic-v5). Defaults to ModelBest's hosted API.
+        endpoint: 'wss://api.modelbest.cn/v1/realtime?mode=audio&model=MiniCPM-o-5.5'
+        # Default reference-voice language: 'zh' | 'en' (selects the built-in voice via ref_audio_lang).
+        refAudioLang: 'zh'
+        # Name of the DSH credential that stores the API key (never a plaintext key here).
+        apiKeyRef: 'MINICPM_O_API_KEY'
+        # Camera on by default (omni input mode when on, audio mode when off).
+        video: true
+        # Optional: local WAV path (16kHz mono PCM16) sent as session.init.tts_prompt_audio.
+        # Leave empty to use the built-in voice only. Supported by the hosted endpoint is unverified.
+        voiceRef: ''
+        # Other optional fields (see README): systemPrompt, quality ('sd' | 'hd'), tools, decodingPolicy, init
