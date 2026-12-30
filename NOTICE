@@ -10,3 +10,7 @@ Attribution and third-party notes
   by lib/minicpm-client.js and the task-dispatch design were informed by
   OpenBMB/CPM-o-Desktop (commit b34d39e): https://github.com/OpenBMB/CPM-o-Desktop
 - icon.svg: original project icon.
+- orb 的玻璃球/极光丝带 WebGL 实现移植自 Wensity UI 的 Siri Orb 组件
+  (https://ui.wensity.com/live-preview/siri-orb)。该组件在页面上标记为 access: pro；
+  本轮按用户要求直接采用其 shader 与初始化逻辑，授权/许可由使用者自行确认
+  （需持有 Wensity Pro license 后方可使用/分发）。适配点见 client.js 顶部注释。

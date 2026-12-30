@@ -8,6 +8,7 @@
  * orb 的 WebGL 玻璃球与极光丝带实现移植自 Wensity UI 的 Siri Orb 组件
  * （https://ui.wensity.com/live-preview/siri-orb，页面标记 access: pro）。
  * 按用户要求直接采用该实现；授权/许可请自行确认（需持有 Wensity Pro license）。
+ * 第三方归属说明见仓库 NOTICE / README「致谢 / 参考」。
  */
 window.__ModuleLoader__.load({
   id: '@konghaoyao/omni-fish',

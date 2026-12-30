@@ -155,6 +155,7 @@ omni-fish/
 - [MiniCPM-o 5.5](https://github.com/OpenBMB/MiniCPM-o)（OpenBMB / ModelBest）——实时全双工全模态模型与协议。
 - [CPM-o-Desktop](https://github.com/OpenBMB/CPM-o-Desktop)（Apache-2.0，commit `b34d39e`）——`semantic-v5` 实时协议的 `o5-adapter` 实现参考。
 - DeepSeek Harness（DSH）插件与 Agent API。
+- [Wensity UI — Siri Orb](https://ui.wensity.com/live-preview/siri-orb) —— orb 的玻璃球与极光丝带 WebGL 实现移植自该组件（页面标记 `access: pro`；授权/许可请使用者自行确认并需持有 Wensity Pro license）。
 
 ## License
 
