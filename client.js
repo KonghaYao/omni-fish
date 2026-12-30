@@ -211,6 +211,8 @@ window.__ModuleLoader__.load({
   -webkit-clip-path: circle(50% at 50% 50%);
   clip-path: circle(50% at 50% 50%);
   isolation: isolate;
+  transform-origin: center;
+  will-change: transform;
   /* 球体与丝带由 WebGL shader（或回退的 Canvas2D）绘制；CSS 只负责圆形裁切 */
 }
 /* Canvas/WebGL 画面层（整个球体由 JS 绘制） */
@@ -973,7 +975,7 @@ window.__ModuleLoader__.load({
     const ORB_PROPS = {
       idle: { speed: 0.55, intensity: 0.98, hue: 0, length: 0.92 },
       listening: { speed: 1.15, intensity: 1.02, hue: -75, length: 0.95 },
-      speaking: { speed: 2.2, intensity: 1.25, hue: 35, length: 1.0 },
+      speaking: { speed: 1.8, intensity: 1.25, hue: 35, length: 1.0 },
       thinking: { speed: 1.5, intensity: 1.08, hue: 110, length: 0.95 },
       connecting: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
       queue: { speed: 0.7, intensity: 0.85, hue: 0, length: 0.85 },
@@ -1418,8 +1420,7 @@ void main() {
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       let size = 0;
       const measure = () => {
-        const rect = host.getBoundingClientRect();
-        const next = Math.max(1, Math.round(rect.width || host.clientWidth || 1));
+        const next = Math.max(1, Math.round(host.clientWidth || host.getBoundingClientRect().width || 1));
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const display = Math.max(1, Math.round(next * 1.04));
         const pixels = Math.max(1, Math.round(next * dpr));
@@ -1446,30 +1447,57 @@ void main() {
       let lost = false;
       let phase = 0;
       let lastNow = 0;
+      // 平滑控制量：状态切换不瞬跳；speaking 时 speak 从 0 平滑爬到 1（离开后回落）
+      const stateOf = () => stateRef.current || 'idle';
+      const targetOf = (state) => ORB_PROPS[state] || ORB_PROPS.idle;
+      let speak = 0;
+      const current = Object.assign({}, targetOf(stateOf()));
+      const orbEl = host.parentElement || host;
+      let appliedScale = 1;
+      const applyScale = (value) => {
+        if (Math.abs(value - appliedScale) < 0.0005) return;
+        appliedScale = value;
+        orbEl.style.transform = 'scale(' + value.toFixed(4) + ')';
+      };
 
-      const draw = () => {
+      const draw = (timeSec, intensity, hueDeg, length, scale) => {
         if (disposed || lost || !program || gl.isContextLost()) return;
-        const props = ORB_PROPS[stateRef.current || 'idle'] || ORB_PROPS.idle;
         gl.useProgram(program);
         gl.uniform2f(u.uResolution, canvas.width, canvas.width);
-        gl.uniform1f(u.uIntensity, Math.max(0, props.intensity));
-        gl.uniform1f(u.uHue, props.hue * Math.PI / 180);
-        gl.uniform1f(u.uSpan, Math.max(0.05, props.length));
+        gl.uniform1f(u.uIntensity, Math.max(0, intensity));
+        gl.uniform1f(u.uHue, hueDeg * Math.PI / 180);
+        gl.uniform1f(u.uSpan, Math.max(0.05, length));
         gl.uniform1f(u.uLight, isDark ? 0 : 1);
-        gl.uniform1f(u.uTime, reduceMotion ? 0 : phase);
+        gl.uniform1f(u.uTime, reduceMotion ? 0 : timeSec);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
+        applyScale(scale);
       };
 
       const tick = (now) => {
         if (disposed) return;
         raf = 0;
         if (!running || lost) return;
-        const props = ORB_PROPS[stateRef.current || 'idle'] || ORB_PROPS.idle;
+        const state = stateOf();
+        const target = targetOf(state);
         const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
         lastNow = now;
-        phase += dt * (props.speed || 1);
-        draw();
+        // reference 参数平滑（速度/强度/色调/长度），u_time 连续累加不重置
+        const blend = 1 - Math.exp(-dt / 0.55);
+        current.speed += (target.speed - current.speed) * blend;
+        current.intensity += (target.intensity - current.intensity) * blend;
+        current.hue += (target.hue - current.hue) * blend;
+        current.length += (target.length - current.length) * blend;
+        // speaking ramp：说话时持续爬到 1，离开 speaking 后平滑回落
+        const rising = state === 'speaking';
+        const speakTau = rising ? 2.0 : 0.65;
+        speak += ((rising ? 1 : 0) - speak) * (1 - Math.exp(-dt / speakTau));
+        const speed = current.speed + speak * 2.4;
+        const intensity = current.intensity + speak * 0.25;
+        const length = Math.min(1.15, current.length + speak * 0.05);
+        const scale = 1 + speak * 0.10;
+        phase += dt * speed;
+        draw(phase, intensity, current.hue, length, scale);
         if (running && !reduceMotion) raf = requestAnimationFrame(tick);
       };
 
@@ -1513,8 +1541,12 @@ void main() {
       const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
       if (resizeObserver) resizeObserver.observe(host);
 
-      if (reduceMotion) draw();
-      else start();
+      if (reduceMotion) {
+        const p = targetOf(stateOf());
+        draw(0, p.intensity, p.hue, p.length, 1);
+      } else {
+        start();
+      }
 
       return () => {
         disposed = true;
