@@ -352,8 +352,8 @@ window.__ModuleLoader__.load({
 .ofish-orb-wrap[data-state="idle"] {
   --mist-a: 22s; --mist-b: 26s; --mist-c: 30s; --mist-opacity: .38;
   --mist-c1: rgba(170,186,235,.42); --mist-c2: rgba(140,165,235,.34); --mist-c3: rgba(178,170,235,.34);
-  --aur-a: #d1b8e8; --aur-b: #e6c2ef; --aur-c: #b9c0e6; --aur-d: #b8dcf2; --aur-e: #c2cdf2; --aur-f: #ecd6b2; --aur-g: #f3e6bd;
-  --aurora-opacity: .62;
+  --aur-a: #e2a8f2; --aur-b: #f2bfe8; --aur-c: #c4b4f2; --aur-d: #a8d8f7; --aur-e: #b9c6f7; --aur-f: #f2cf9a; --aur-g: #f8e6a8;
+  --aurora-opacity: .8;
 }
 .ofish-orb-wrap[data-state="listening"] {
   --mist-a: 9s; --mist-b: 11s; --mist-c: 13s; --mist-opacity: .7;
@@ -382,7 +382,7 @@ window.__ModuleLoader__.load({
 /* ---- orb 状态特效 ---- */
 /* idle 未连接：暗淡、慢呼吸 */
 .ofish-orb-wrap[data-state="idle"] .ofish-orb {
-  opacity: .78; filter: saturate(.55) brightness(.96);
+  opacity: .88; filter: saturate(.85) brightness(.99);
   animation: ofish-breathe 9s ease-in-out infinite;
   box-shadow:
     inset 0 0 0 1.5px rgba(255,255,255,.75),
@@ -393,7 +393,7 @@ window.__ModuleLoader__.load({
 }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-glow { opacity: .35; animation-duration: 9s; }
 .ofish-orb-wrap[data-state="idle"] .ofish-orb-ring { opacity: .25; }
-.ofish-orb-wrap[data-state="idle"] .ofish-orb-blob { opacity: .45; animation-duration: 16s; }
+.ofish-orb-wrap[data-state="idle"] .ofish-orb-blob { opacity: var(--aurora-opacity, .8); animation-duration: 16s; }
 
 /* connecting / queue 等待 */
 .ofish-orb-wrap[data-state="connecting"] .ofish-orb,
