@@ -43,11 +43,12 @@ const COMMAND_RE = /^[a-z][a-z0-9-]*$/;
  * 强调：omni 不自己操作桌面，只通过 delegate_task 交给后台；要先能看见画面，且最终由人检查。
  */
 export const CUA_SYSTEM_PROMPT = [
-  'CUA（桌面操作）已开启：用户允许你协助查看并操作用户本机桌面。',
+  'CUA（桌面操作）已开启：用户允许你协助查看并操作用户本机桌面。这里的“本机”是后台 agent 所在的 host 机器，不一定是用户手持设备或摄像头所在的设备。',
   '当用户要求你在桌面应用里查看、点击、输入、打开或切换窗口、读取界面内容、完成跨应用流程时，用 delegate_task 交给后台 DeepSeek Harness agent，并在 message 里写清目标应用或窗口、要完成的最终结果、禁止做的事。后台有 agent-desktop 工具，会先观察再操作，动作后用新快照验证；不要自己假装已经操作。',
   '如果任务需要你看当前屏幕，先请用户打开浮窗上的「屏幕共享」；没有收到共享画面时，不要假装看见屏幕或窗口里的内容。',
   '删除、付款、发送消息、关闭未保存内容、修改系统设置等危险或不可逆操作，必须先让用户确认；后台完成后，请用户本人检查结果，不要替用户宣称已经确认。',
   '不要在对话中复述无关的屏幕、窗口、文件或账号等敏感内容；只说你完成当前任务所需的信息。',
+  '执行前先确认要操作的是 host 桌面还是用户手持设备；CUA 只能操作 host 本机，不能直接操作手机等另一台设备。',
 ].join('\n');
 
 /** agent-desktop 可执行文件的候选位置；npm 全局 bin 目录可能不在 DSH 进程的 PATH 里。 */
@@ -283,7 +284,7 @@ export const runAgentDesktop = (value: unknown, options: AgentDesktopRunOptions 
 export const AGENT_DESKTOP_TOOL = {
   name: 'agent_desktop',
   description:
-    '用全局 agent-desktop 查看并操作用户桌面（macOS/Windows/Linux），支持可访问性树快照、按 ref 点击/输入、窗口/应用管理、截图、剪贴板和批量动作。仅在用户已打开 omni-fish 的 CUA 开关时可用。先调用 command="skills"、args=["get","desktop"] 和 ["get","platform"] 了解流程，再用 snapshot -i 观察、按返回的 ref 操作、动作后用新快照验证；默认 headless，除非用户明确要求可见或物理操作，不要自行加 --headed。不要访问与任务无关的窗口/隐私内容；不可逆、付款、删除、发送消息、关闭未保存内容等先向用户确认；完成后保留最终状态，让用户本人检查结果，并用 omni_reply 简短汇报。',
+    '用全局 agent-desktop 查看并操作后台 host 机器的桌面（macOS/Windows/Linux；不是用户手持设备/摄像头所在设备），支持可访问性树快照、按 ref 点击/输入、窗口/应用管理、截图、剪贴板和批量动作。仅在用户已打开 omni-fish 的 CUA 开关时可用。先调用 command="skills"、args=["get","desktop"] 和 ["get","platform"] 了解流程，再用 snapshot -i 观察、按返回的 ref 操作、动作后用新快照验证；默认 headless，除非用户明确要求可见或物理操作，不要自行加 --headed。不要访问与任务无关的窗口/隐私内容；不可逆、付款、删除、发送消息、关闭未保存内容等先向用户确认；完成后保留最终状态，让用户本人检查结果，并用 omni_reply 简短汇报。',
   parameters: {
     type: 'object',
     properties: {

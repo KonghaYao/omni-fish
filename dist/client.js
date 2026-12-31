@@ -26,6 +26,36 @@ window.__ModuleLoader__.load({
         const FLOAT_EDGE_MARGIN = 8;
         const FLOAT_CARD_GAP = 14;
         const USER_LINE_MS = 4000;
+        const describeClientDevice = () => {
+            const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+            const touchMac = /Macintosh/i.test(ua) && Number(navigator.maxTouchPoints || 0) > 1;
+            const mobile = /iPhone|iPad|iPod|Android/i.test(ua) ||
+                (typeof navigator !== 'undefined' &&
+                    navigator.userAgentData &&
+                    navigator.userAgentData.mobile === true) ||
+                touchMac;
+            const os = /iPhone|iPad|iPod/i.test(ua) || touchMac
+                ? 'iPadOS'
+                : /Macintosh/i.test(ua)
+                    ? 'macOS'
+                    : /Android/i.test(ua)
+                        ? 'Android'
+                        : /Windows/i.test(ua)
+                            ? 'Windows'
+                            : /Linux/i.test(ua)
+                                ? 'Linux'
+                                : '';
+            const browser = /Edg\//i.test(ua)
+                ? 'Edge'
+                : /Chrome\//i.test(ua)
+                    ? 'Chrome'
+                    : /Firefox\//i.test(ua)
+                        ? 'Firefox'
+                        : /Safari\//i.test(ua)
+                            ? 'Safari'
+                            : '';
+            return { kind: mobile ? 'mobile' : 'desktop', os, browser };
+        };
         const IS_DESKTOP = typeof window !== 'undefined' && (window.dshDesktop !== undefined || /Electron/i.test(navigator.userAgent || ''));
         // ---- 主题 token（带 fallback） ----
         const C = {
@@ -2498,6 +2528,7 @@ void main() {
                     tools: true,
                     quality,
                     sessionId: sessionInfo.id,
+                    clientDevice: describeClientDevice(),
                 });
             };
             // 未连接时点击 orb 开始/打开通话；已连接时点击 orb 进入消息详情，不再由 orb 结束通话。
