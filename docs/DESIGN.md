@@ -16,7 +16,7 @@
 | `src/client.ts`             | `shell.overlay` 浮窗：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置独立卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
 | `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`）                                         |
 | `src/lib/dsh-bridge.ts`     | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具                           |
-| `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本                                                               |
+| `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本；含进行中任务段与同毫秒边界保护                               |
 | `src/lib/transcript.ts`     | transcript 合并/去重、工具调用记录与委派消息前缀纯函数                                                                               |
 | `src/lib/tools.ts`          | 训练版 `delegate_task` 工具定义（zh / en）                                                                                           |
 | `src/lib/omni-skill.ts`     | `omni-async-subagents` 常驻 skill 的定义与主 agent 提示文案                                                                          |

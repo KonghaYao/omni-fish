@@ -19,7 +19,7 @@ import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import { DEFAULT_TRIGGER_WORD, TRIGGER_WORD_FEATURE_ENABLED, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
-import { MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
+import { MEMORY_COMPACT_MAX_CHARS, MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildActiveTasksSegment, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -568,6 +568,9 @@ export function apply(ctx, config = {}) {
         const memorySegment = buildMemorySegment(memory.compact);
         if (memorySegment !== '')
             segments.push({ kind: 'text', text: memorySegment });
+        const activeTasksSegment = buildActiveTasksSegment(state.tasks);
+        if (activeTasksSegment !== '')
+            segments.push({ kind: 'text', text: activeTasksSegment });
         const historyText = transcriptForInit();
         if (historyText !== '')
             segments.push({ kind: 'text', text: historyText });
@@ -804,6 +807,9 @@ export function apply(ctx, config = {}) {
             const text = String(subagentOutputText(result) ?? '').trim();
             if (text === '')
                 throw new Error('压缩结果为空');
+            if (text.length > MEMORY_COMPACT_MAX_CHARS) {
+                throw new Error(`长期记忆压缩结果过长：${text.length} 字，上限 ${MEMORY_COMPACT_MAX_CHARS} 字`);
+            }
             memory.compact = text;
             memory.compactedThrough = Math.max(memory.compactedThrough, selected.nextThrough);
             memory.updatedAt = Date.now();

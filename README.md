@@ -18,7 +18,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **工具回复结果**：无论默认主任务还是兼容的独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。若 omni 当时未连接（或纯语音会话发不了 standalone），回复会进入持久 MQ（`.omni-outbox.json`），等新会话建立后按入队顺序一次性补发。
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
-- **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
+- **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 当前进行中的后台任务 → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；long compact 改为用户档案/长期偏好与约定/进行中的用户任务/重要项目背景四节，目标 600–1200 字、上限 2000 字；当前正在运行的任务另外由任务段注入，避免长期 compact 丢掉长任务的原始要求。手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。委派时会把最近已转写的用户原话附加到送达主 agent/subagent 的任务文本后（ASR 仅供参考，和 omni 描述不一致时以用户原话为准），并避免重复注入；需要 provider 已准备模型。
 - **语音触发词（软性，已临时隐藏）**：默认关闭、默认 `omni` 的提示词级触发词约束经实测无效，设置项与提示词注入已临时隐藏，见 [issue #1](https://github.com/KonghaYao/omni-fish/issues/1)；后续需改用本地 KWS 硬门控后再恢复。
 - **静音模式**：展开浮窗后可点圆球旁的「静音」按钮关闭 omni 的语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击徽标可取消静音。此模式只静音 omni 输出，麦克风仍可继续听你说话。
@@ -135,8 +135,8 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 - `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。transcript 角色有 `user` / `assistant` / `task` / `agent` / `tool` / `error`；omni 每次工具调用都会记一条 `tool` 消息（形如 `delegate_task：<message>`），同一轮 omni 语音产生的相邻 `assistant` 分片会在 3 秒窗口内合并为一条。
 - `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef, cua }`。
-- `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文，`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
-- 注入上限：长期记忆作为独立一段注入；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。
+- `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文（新的压缩只保留用户长期信息、长期约定、进行中的用户任务、重要项目背景；不记录助手/后台的实现细节和临时进度），`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（同毫秒边界会整组纳入，避免漏 entry；只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
+- 注入上限：长期记忆作为独立一段注入；正在运行的后台任务最多 3 条/1600 字符作为独立任务段注入；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。
 
 ## 使用
 

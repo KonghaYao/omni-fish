@@ -43,11 +43,13 @@ import {
   runAgentDesktop,
 } from './lib/agent-desktop.js';
 import {
+  MEMORY_COMPACT_MAX_CHARS,
   MEMORY_INJECT_MAX_CHARS,
   MEMORY_INJECT_MAX_ITEMS,
   MEMORY_THROTTLE_MS,
   MEMORY_TIMEOUT_MS,
   TRANSCRIPT_ROLE_LABELS,
+  buildActiveTasksSegment,
   buildCompactionPrompt,
   buildMemorySegment,
   formatRecentTranscript,
@@ -609,6 +611,8 @@ export function apply(ctx: any, config: any = {}) {
     const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
     const memorySegment = buildMemorySegment(memory.compact);
     if (memorySegment !== '') segments.push({ kind: 'text', text: memorySegment });
+    const activeTasksSegment = buildActiveTasksSegment(state.tasks);
+    if (activeTasksSegment !== '') segments.push({ kind: 'text', text: activeTasksSegment });
     const historyText = transcriptForInit();
     if (historyText !== '') segments.push({ kind: 'text', text: historyText });
     const init: any = {
@@ -842,6 +846,9 @@ export function apply(ctx: any, config: any = {}) {
       const result = await Promise.race([run.result, timeout]);
       const text = String(subagentOutputText(result) ?? '').trim();
       if (text === '') throw new Error('压缩结果为空');
+      if (text.length > MEMORY_COMPACT_MAX_CHARS) {
+        throw new Error(`长期记忆压缩结果过长：${text.length} 字，上限 ${MEMORY_COMPACT_MAX_CHARS} 字`);
+      }
       memory.compact = text;
       memory.compactedThrough = Math.max(memory.compactedThrough, selected.nextThrough);
       memory.updatedAt = Date.now();

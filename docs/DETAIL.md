@@ -24,7 +24,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 - 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
 - 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。
 - transcript 记录：omni 每次工具调用都会记一条 `tool` 角色消息（如 `delegate_task：<message>`）；同一轮 omni 语音的相邻 `assistant` 分片会在 3 秒窗口内合并为一条，重复分片会被丢弃。
-- 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标），新会话按「系统提示词 → 长期记忆 → 最近未压缩对话」注入。
+- 滚动长期记忆：把变旧的对话用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`（`compactedThrough` 游标）；新的压缩只保留用户长期信息、长期约定、进行中的用户任务、重要项目背景（目标 600–1200 字、上限 2000 字），不记录助手/后台实现细节和临时进度。新会话按「系统提示词 → 长期记忆 → 当前进行中的后台任务（最多 3 条/1600 字）→ 最近未压缩对话」注入。
 - 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
 
 ## 使用

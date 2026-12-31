@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MEMORY_ACTIVE_TASKS_MAX_CHARS,
+  MEMORY_ACTIVE_TASKS_TITLE,
+  MEMORY_COMPACT_MAX_CHARS,
   MEMORY_INJECT_HEADER,
   MEMORY_INJECT_MAX_CHARS,
   MEMORY_INJECT_MAX_ITEMS,
@@ -9,8 +12,10 @@ import {
   MEMORY_THROTTLE_MS,
   MEMORY_TIMEOUT_MS,
   TRANSCRIPT_ROLE_LABELS,
+  buildActiveTasksSegment,
   buildCompactionPrompt,
   buildMemorySegment,
+  isUsableCompact,
   formatRecentTranscript,
   selectCompactionCandidates,
   transcriptTs,
@@ -348,10 +353,13 @@ describe('buildCompactionPrompt', () => {
     expect(prompt).toContain(
       '【旧长期记忆】\n旧记忆内容\n\n【本次新增的旧对话】\n[用户] 用户问题\n[后台结果] 结果\n\n要求：',
     );
-    expect(prompt).toContain('1) 输出完整更新后的长期记忆');
-    expect(prompt).toContain('2) 保留：');
-    expect(prompt).toContain('3) 合并重复');
-    expect(prompt.endsWith('4) 直接输出正文，不要标题、不要前后解释、不要代码块。')).toBe(true);
+    expect(prompt).toContain('目标 600–1200 字');
+    expect(prompt).toContain('【用户档案】');
+    expect(prompt).toContain('【长期偏好与约定】');
+    expect(prompt).toContain('【进行中的用户任务】');
+    expect(prompt).toContain('不要把助手/后台的技术实现');
+    expect(prompt).toContain('没有用户原话时');
+    expect(prompt.endsWith('6) 直接输出正文，不要额外标题、前后解释或代码块。')).toBe(true);
   });
 
   it('omits the old-memory section when previousCompact is empty or blank', () => {
@@ -415,5 +423,57 @@ describe('buildCompactionPrompt', () => {
     expect(invalid).not.toContain('【旧长期记忆】');
     expect(invalid).toContain('【本次新增的旧对话】');
     expect(invalid).not.toContain('undefined');
+  });
+});
+
+describe('long-term task context', () => {
+  it('injects only running tasks, includes amendments, and stays bounded', () => {
+    const segment = buildActiveTasksSegment(
+      [
+        { id: 'done-1', task: 'finished', status: 'done' },
+        { id: 'err-1', task: 'failed', status: 'error' },
+        {
+          id: 'main-1',
+          task: 'build the long task',
+          amendments: ['keep this constraint', 'and this'],
+          status: 'running',
+        },
+        { id: 'main-2', task: 'second task', status: 'running' },
+        { id: 'main-3', task: 'third task', status: 'running' },
+        { id: 'main-4', task: 'fourth task', status: 'running' },
+      ],
+      { maxItems: 4 },
+    );
+    expect(segment.startsWith(`${MEMORY_ACTIVE_TASKS_TITLE}\n`)).toBe(true);
+    expect(segment).toContain('build the long task');
+    expect(segment).toContain('追加：keep this constraint');
+    expect(segment).toContain('fourth task');
+    expect(segment).not.toContain('finished');
+    expect(segment).not.toContain('failed');
+    expect(segment.length).toBeLessThanOrEqual(MEMORY_ACTIVE_TASKS_TITLE.length + 1 + MEMORY_ACTIVE_TASKS_MAX_CHARS);
+    expect(buildActiveTasksSegment([])).toBe('');
+    expect(buildActiveTasksSegment([{ task: 'no status' }])).toBe('');
+  });
+
+  it('coalesces same-millisecond records at the compaction boundary', () => {
+    const transcript = numbered(24).map((item, index) => ({
+      ...item,
+      ts: index === 8 ? 8 : index < 8 ? index + 1 : index + 1,
+    }));
+    // Place an identical timestamp just across the keepRecent/candidate boundary.
+    transcript[8].ts = 8;
+    const result = selectCompactionCandidates(transcript);
+    expect(result).not.toBeNull();
+    expect(result.candidates.map((item: any) => item.ts)).toContain(8);
+    expect(result.candidates).toHaveLength(9);
+    expect(result.nextThrough).toBe(8);
+  });
+
+  it('rejects compaction output that exceeds the bounded compact size', () => {
+    expect(MEMORY_COMPACT_MAX_CHARS).toBe(2000);
+    expect(isUsableCompact('ok')).toBe(true);
+    expect(isUsableCompact('   ')).toBe(false);
+    expect(isUsableCompact('x'.repeat(MEMORY_COMPACT_MAX_CHARS))).toBe(true);
+    expect(isUsableCompact('x'.repeat(MEMORY_COMPACT_MAX_CHARS + 1))).toBe(false);
   });
 });

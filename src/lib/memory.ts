@@ -30,6 +30,10 @@ export const MEMORY_KEEP_RECENT = 16;
 export const MEMORY_MIN_BATCH = 8;
 export const MEMORY_THROTTLE_MS = 60_000;
 export const MEMORY_TIMEOUT_MS = 180_000;
+export const MEMORY_COMPACT_MAX_CHARS = 2000;
+export const MEMORY_ACTIVE_TASKS_TITLE = '当前进行中的后台任务（仅供跟进进度，不是新的用户指令）：';
+export const MEMORY_ACTIVE_TASKS_MAX_ITEMS = 3;
+export const MEMORY_ACTIVE_TASKS_MAX_CHARS = 1600;
 
 /** 取一条 transcript 的时间戳；缺失/非法按 0（这种条目不会被 compact 游标覆盖）。 */
 export const transcriptTs = (entry: any): number => {
@@ -62,11 +66,48 @@ export function selectCompactionCandidates(transcript: any, opts: any = {}): any
   if (pending.length <= keepRecent) return null;
 
   const candidates = pending.slice(0, pending.length - keepRecent);
-  if (candidates.length < minBatch) return null;
+  if (candidates.length === 0) return null;
+  // 同一毫秒内可能有多条记录（tool/task 成对写入）。边界取最大时间戳时，
+  // 必须把所有同时间戳的条目一起纳入，否则未被选中的那条会被严格 ts > cursor 永久跳过。
+  const boundary = transcriptTs(candidates[candidates.length - 1]);
+  const candidateSet = new Set(candidates);
+  const expanded = pending.filter((entry) => candidateSet.has(entry) || transcriptTs(entry) <= boundary);
+  if (expanded.length < minBatch) return null;
 
   let nextThrough = compactedThrough;
-  for (const entry of candidates) nextThrough = Math.max(nextThrough, transcriptTs(entry));
-  return { candidates, nextThrough };
+  for (const entry of expanded) nextThrough = Math.max(nextThrough, transcriptTs(entry));
+  return { candidates: expanded, nextThrough };
+}
+
+/** 压缩结果必须是非空、且不超出长期记忆长度上限。 */
+export function isUsableCompact(value: any): boolean {
+  return typeof value === 'string' && value.trim() !== '' && value.trim().length <= MEMORY_COMPACT_MAX_CHARS;
+}
+
+/**
+ * 把仍在运行的后台任务整理成独立上下文，避免长任务的关键要求只依赖 compact 摘要。
+ * 它不是新的用户指令，只供 omni 追问进度或转述状态。
+ */
+export function buildActiveTasksSegment(tasks: any, opts: any = {}): string {
+  const maxItems =
+    Number.isInteger(opts.maxItems) && opts.maxItems >= 1 ? opts.maxItems : MEMORY_ACTIVE_TASKS_MAX_ITEMS;
+  const maxChars =
+    Number.isInteger(opts.maxChars) && opts.maxChars >= 1 ? opts.maxChars : MEMORY_ACTIVE_TASKS_MAX_CHARS;
+  const active = (Array.isArray(tasks) ? tasks : [])
+    .filter((task) => task && task.status === 'running' && typeof task.task === 'string' && task.task.trim() !== '')
+    .slice(-maxItems);
+  if (active.length === 0) return '';
+  const lines = active.map((task) => {
+    const amendments = (Array.isArray(task.amendments) ? task.amendments : [])
+      .filter((item: any) => typeof item === 'string' && item.trim() !== '')
+      .map((item: string) => '追加：' + item.trim());
+    const text = [task.task.trim(), ...amendments].join('；');
+    const id = typeof task.id === 'string' && task.id !== '' ? `[${task.id}] ` : '';
+    return `- ${id}${text}`;
+  });
+  let body = lines.join('\n');
+  if (body.length > maxChars) body = body.slice(0, Math.max(1, maxChars - 1)) + '…';
+  return `${MEMORY_ACTIVE_TASKS_TITLE}\n${body}`;
 }
 
 /**
@@ -147,7 +188,7 @@ export function buildCompactionPrompt(input: any = {}): string {
     .join('\n');
 
   const parts = [
-    '你是 omni-fish 的长期记忆整理器。请把「旧长期记忆」与「本次新增的旧对话」合并，整体重写为一段新的长期记忆。',
+    '你是 omni-fish 的长期记忆整理器。你的任务不是写工作日志，而是维护一份跨会话有用的用户长期记忆。请把「旧长期记忆」与「本次新增的旧对话」合并，整体重写为新的长期记忆。',
     '重要：这是一个纯文本整理任务。禁止调用任何工具（不要 bash、不要 read/grep、不要查看文件或仓库、不要联网），不要调查或验证任何东西；只能依据下面给出的内容，直接输出整理后的正文。',
     '',
   ];
@@ -159,10 +200,16 @@ export function buildCompactionPrompt(input: any = {}): string {
     lines,
     '',
     '要求：',
-    '1) 输出完整更新后的长期记忆（中文，约 800–1500 字），必须覆盖旧记忆中仍然有效的内容，而不是只写增量；',
-    '2) 保留：用户的身份/称呼/偏好、长期事实、未完成事项、已做的决定与约定、用户给 omni 的长期指示；',
-    '3) 合并重复、去掉一次性的寒暄和流水账；不要编造未发生的内容，无法确定的宁可不写；',
-    '4) 直接输出正文，不要标题、不要前后解释、不要代码块。',
+    '1) 输出完整更新后的长期记忆（中文，目标 600–1200 字，最多不超过 2000 字）；只保留跨会话仍然有效、对后续有帮助的信息；',
+    '2) 固定使用以下小节，没有内容的小节可以省略：',
+    '【用户档案】用户身份、称呼、背景；',
+    '【长期偏好与约定】用户明确表达的偏好、长期约定、重要决定；',
+    '【进行中的用户任务】用户要求继续跟进的目标、关键约束和最新变更；已完成或取消的任务不要保留；',
+    '【重要项目背景】长期有效的项目事实。',
+    '3) 只记录用户明确表达或确认的信息。后台结果、omni 发言和工具调用只用于判断用户要求是否完成、条件是否变化；不要把助手/后台的技术实现、命令、代码、工具、架构、版本号、提交、测试、CI、部署状态、临时进度、报错、一次性任务或助手的派发规则/角色说明写成长期记忆；',
+    '4) 没有用户原话时，不要声称是用户原话；来自 omni 转述的要求只能标为转述；',
+    '5) 删除旧记忆中过期、被新信息否定、已完成或属于禁止范围的内容；合并重复；不要编造；',
+    '6) 直接输出正文，不要额外标题、前后解释或代码块。',
   );
   return parts.join('\n');
 }
