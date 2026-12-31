@@ -675,20 +675,3 @@ describe('消息详情 UI 重构', () => {
     expect(text).toContain('formatTaskDuration');
   });
 });
-
-// ---------------------------------------------------------------------------
-// 11. 语音触发词设置项。
-// ---------------------------------------------------------------------------
-
-describe('语音触发词设置', () => {
-  it('exposes a dedicated trigger-word toggle/input, defaults to off/omni, and documents the soft 30s window', () => {
-    const text = sourceFile.text;
-    expect(text).toContain("title: '语音触发词'");
-    expect(text).toContain('启用语音触发词');
-    expect(text).toContain('触发词');
-    expect(text).toContain("placeholder: 'omni'");
-    expect(text).toContain('约 30 秒');
-    expect(text).toContain('下次开始通话生效');
-    expect(text).toContain('/api/omni-fish/v4/trigger');
-  });
-});

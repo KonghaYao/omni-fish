@@ -522,7 +522,7 @@ describe('host delegate_task 事件流', () => {
 });
 
 describe('语音触发词配置', () => {
-  it('默认关闭且默认词为 omni，可通过 /trigger 配置并进入 session init 的系统提示词', async () => {
+  it('语音触发词配置保留但默认隐藏：软性提示词不会注入 session init', async () => {
     const triggerRoute = harness.routes.find((item) => item.path === '/api/omni-fish/v4/trigger');
     expect(triggerRoute?.handler).toBeDefined();
     const req = Readable.from([Buffer.from(JSON.stringify({ enabled: true, word: '小助手' }))]);
@@ -533,9 +533,6 @@ describe('语音触发词配置', () => {
 
     const client = await startSession();
     const promptText = (client.init?.system?.segments ?? []).map((segment: any) => segment.text).join('\n');
-    expect(promptText).toContain('语音触发词模式');
-    expect(promptText).toContain('触发词：小助手');
-    expect(promptText).toContain('没有听到触发词时保持静默');
-    expect(promptText).toContain('30 秒');
+    expect(promptText).not.toContain('语音触发词模式');
   });
 });

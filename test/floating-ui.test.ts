@@ -741,16 +741,16 @@ describe('默认音视频状态', () => {
 });
 
 describe('设置卡片契约保持', () => {
-  it('settingsPane 是六张 Section 卡片：服务连接 → 系统提示词 → CUA · 桌面操作 → 语音触发词 → 麦克风与摄像头权限 → 声音', () => {
+  it('settingsPane 是五张 Section 卡片：服务连接 → 系统提示词 → CUA · 桌面操作 → 麦克风与摄像头权限 → 声音', () => {
     const settingsDeclaration = findVariableDeclaration('settingsPane');
     expect(settingsDeclaration, '找不到 settingsPane 声明').toBeDefined();
 
     const sections = sectionCallsIn(settingsDeclaration!);
     const titles = sections.map(getSectionTitle);
 
-    expect(titles, '设置页应保留 6 张 Section 卡片').toHaveLength(6);
+    expect(titles, '设置页应保留 5 张 Section 卡片').toHaveLength(5);
     expect(titles[0]).toContain('服务连接');
-    expect(titles.slice(1)).toEqual(['系统提示词', 'CUA · 桌面操作', '语音触发词', '麦克风与摄像头权限', '声音']);
+    expect(titles.slice(1)).toEqual(['系统提示词', 'CUA · 桌面操作', '麦克风与摄像头权限', '声音']);
     expect(
       titles.filter((title, index) => index > 0 && /api\s*key/i.test(title ?? '')),
       'API Key 必须合并进服务连接卡片，而不是独立卡片',

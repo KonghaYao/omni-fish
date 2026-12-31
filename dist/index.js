@@ -17,7 +17,7 @@ import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
-import { DEFAULT_TRIGGER_WORD, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
+import { DEFAULT_TRIGGER_WORD, TRIGGER_WORD_FEATURE_ENABLED, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
 import { MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
@@ -140,7 +140,7 @@ export function apply(ctx, config = {}) {
         const parts = [base];
         if (prefs.cua)
             parts.push(CUA_SYSTEM_PROMPT);
-        if (prefs.triggerEnabled)
+        if (TRIGGER_WORD_FEATURE_ENABLED && prefs.triggerEnabled)
             parts.push(buildTriggerWordPrompt(prefs.triggerWord));
         return parts.join('\n\n');
     };

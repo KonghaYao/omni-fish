@@ -1,4 +1,8 @@
-/** 语音触发词的提示词支持：软门控，不拦截音频上行。 */
+/**
+ * 语音触发词的提示词支持（软门控，不拦截音频上行）。
+ * 已确认软提示词约束无效；先隐藏功能并跟踪 issue #1，待本地 KWS 门控实现后再恢复。
+ */
+export const TRIGGER_WORD_FEATURE_ENABLED = false;
 export const DEFAULT_TRIGGER_WORD = 'omni';
 export const TRIGGER_WINDOW_SECONDS = 30;
 export const TRIGGER_WORD_MAX_CHARS = 64;

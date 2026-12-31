@@ -31,6 +31,7 @@ import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import {
   DEFAULT_TRIGGER_WORD,
+  TRIGGER_WORD_FEATURE_ENABLED,
   buildTriggerWordPrompt,
   isValidTriggerWordInput,
   normalizeTriggerWord,
@@ -179,7 +180,7 @@ export function apply(ctx: any, config: any = {}) {
     const base = prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt;
     const parts = [base];
     if (prefs.cua) parts.push(CUA_SYSTEM_PROMPT);
-    if (prefs.triggerEnabled) parts.push(buildTriggerWordPrompt(prefs.triggerWord));
+    if (TRIGGER_WORD_FEATURE_ENABLED && prefs.triggerEnabled) parts.push(buildTriggerWordPrompt(prefs.triggerWord));
     return parts.join('\n\n');
   };
   /** tts_prompt_audio 的上线形状：audioRef（semantic-v5 协议的 audioRefSchema）或 raw（裸 base64，兼容旧端点）。 */
