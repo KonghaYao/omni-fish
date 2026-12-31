@@ -7,7 +7,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 ## 功能
 
 - 语音触发词（软性）：曾提供单独开关与词（默认关闭、默认 omni、约 30 秒窗口）；因提示词约束无效，已按 issue #1 临时隐藏，待本地硬门控实现后恢复。
-- 浮窗形态：**圆球**（通话主体，保留原有动效，随声音音量/频率轻微放大）、摄像头、前摄/后摄选择与屏幕共享悬浮控件、**消息详情**独立卡片（紧凑后台任务面板 + 扁平 transcript 时间线）和**设置**独立卡片；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒无新回应/动态则自动消失），向上箭头仅悬停/键盘聚焦时出现。
+- 浮窗形态：**圆球**（通话主体，保留原有动效，随声音音量/频率轻微放大）、摄像头、前摄/后摄选择、屏幕共享与「闭上耳朵」悬浮控件、**消息详情**独立卡片（紧凑后台任务面板 + 扁平 transcript 时间线）和**设置**独立卡片；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒无新回应/动态则自动消失），向上箭头仅悬停/键盘聚焦时出现。
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
 - 摄像头预览：开启摄像头时，浮窗内显示预览小窗（4:3，PREVIEW），根据底部控件高度调整位置，避免遮挡；仅前摄镜像，后摄不镜像。
 - 前摄/后摄选择：圆球旁按钮显示当前朝向（默认前摄），使用 `getUserMedia({ video: { facingMode: { ideal } } })` 打开；`facingMode` 不可靠时按 `enumerateDevices()` 的 `videoinput` 标签回退。摄像头开启时切换会先停止旧流/帧定时器再重开，失败回退原朝向；只有 1 个 `videoinput` 时按钮禁用并提示当前设备只有一个摄像头。
@@ -20,6 +20,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - CUA 桌面操作：设置页「CUA · 桌面操作」开关，默认关闭；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时由 `when` 条件隐藏、不暴露；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
+- 手动输出静音（「闭上耳朵」/「睁开耳朵」）：只将播放链路 master GainNode 置 0（source → master gain → AnalyserNode → destination），麦克风采集/聆听与上行不受影响；静音时圆球左上角显示红叉 + 声音图标徽标，可点击恢复；收起态与后台任务数量角标上下错开，右上角展开按钮保持独立。停止通话或组件卸载时自动恢复未静音。
 - 对话历史持久化（`.omni-history.json`）；新会话不注入原始对话，只注入 system prompt、compact 与衔接提示。
 - 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。
 - transcript 记录：omni 每次工具调用都会记一条 `tool` 角色消息（如 `delegate_task：<message>`）；同一轮 omni 语音的相邻 `assistant` 分片会在 3 秒窗口内合并为一条，重复分片会被丢弃。

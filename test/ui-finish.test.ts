@@ -585,17 +585,114 @@ describe('orb 实时音频分析（AnalyserNode / 音量 / 频率）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. 不再提供 omni 输出静音：没有静音按钮/徽标，也没有播放侧 master gain。
+// 5. 手动关闭 omni 语音输出（「闭上耳朵」）：控制、播放 master gain、徽标与恢复。
 // ---------------------------------------------------------------------------
 
-describe('不再提供 omni 输出静音', () => {
-  it('does not render a sound mute control or mute playback through a master gain', () => {
+describe('手动关闭 omni 语音输出（闭上耳朵）', () => {
+  const soundControlText = findVariableDeclaration('soundControl')?.initializer?.getText(sourceFile) ?? '';
+  const muteBadgeCalls = hCallsIn(sourceFile).filter((call) => hCallClassName(call) === 'ofish-mute-badge');
+
+  it('提供可恢复的「闭上耳朵 / 睁开耳朵」控制，并放在圆球旁控件区', () => {
     const text = sourceFile.text;
-    expect(text, '不应再保留 soundMuted 状态').not.toContain('soundMuted');
-    expect(text, '不应再保留静音切换处理').not.toContain('toggleSoundMuted');
-    expect(text, '不应再渲染静音徽标').not.toContain('ofish-mute-badge');
-    expect(text, '不应再渲染静音按钮图标').not.toContain('iconSpeaker');
-    expect(text, '播放链路保持 source → analyser → destination').toContain('if (p.analyser) src.connect(p.analyser);');
+    expect(text, '应有手动静音状态').toContain('const [soundMuted, setSoundMuted] = useState(false);');
+    expect(text, '应有同步给播放链路的 ref').toContain('const soundMutedRef = useRef(false);');
+    expect(text, '应有静音切换处理').toContain('const toggleSoundMuted = ');
+    expect(soundControlText, '应有圆球旁的声音控制').toContain('iconSpeaker(16)');
+    expect(soundControlText, '未静音显示「闭上耳朵」').toContain("soundMuted ? '睁开耳朵' : '闭上耳朵'");
+    expect(soundControlText, '静音按钮应暴露切换状态').toContain("'aria-pressed': soundMuted");
+    expect(soundControlText, '静音按钮应有可访问名称').toContain("'aria-label': soundMuted");
+    expect(soundControlText, '静音按钮应有 title 提示').toContain('title: soundMuted');
+    expect(soundControlText, '但只关闭 omni 语音输出').toContain('只静音 omni 的语音输出，不影响麦克风聆听');
+    expect(soundControlText, '点击后切换静音状态').toContain('onClick: toggleSoundMuted');
+
+    const controlsCall = hCallsIn(sourceFile).find((call) =>
+      /(^|\s)ofish-orb-controls(\s|$)/.test(hCallClassName(call)),
+    );
+    expect(controlsCall, '找不到 ofish-orb-controls').toBeDefined();
+    expect(collectIdentifiers(controlsCall!), '声音控制应挂在圆球旁控件区').toContain('soundControl');
+  });
+
+  it('播放链路恢复 source → master gain → analyser → destination，静音时 gain=0', () => {
+    const playText = findVariableDeclaration('playPcm16')?.initializer?.getText(sourceFile) ?? '';
+    expect(playText, '播放节点应创建 master gain').toContain('const gain = p.ctx.createGain();');
+    expect(playText, '静音时 master gain 置 0，未静音置 1').toContain(
+      'gain.gain.value = soundMutedRef.current ? 0 : 1;',
+    );
+    expect(playText, 'gain 后接 AnalyserNode').toContain('if (p.analyser) gain.connect(p.analyser);');
+    expect(playText, 'analyser 后接 destination').toContain('analyser.connect(p.ctx.destination);');
+    expect(playText, 'source 接入 master gain').toContain('if (p.gain) src.connect(p.gain);');
+
+    const toggleText = findVariableDeclaration('toggleSoundMuted')?.initializer?.getText(sourceFile) ?? '';
+    expect(toggleText, '切换静音时同步 master gain').toContain('p.gain.gain.value = next ? 0 : 1;');
+    expect(toggleText, '手动静音不停止麦克风采集').not.toContain('stopMic');
+    expect(toggleText, '手动静音不结束播放计时').not.toContain('stopPlayback');
+  });
+
+  it('静音时在圆球左上角显示红叉 + 声音提示徽标，且不抢占 orb 交互', () => {
+    expect(muteBadgeCalls, '应渲染一个 ofish-mute-badge').toHaveLength(1);
+    const badge = muteBadgeCalls[0];
+    const props = getPropsObject(badge);
+    expect(props, '静音徽标应有 props').toBeDefined();
+    expect(getPropertyExpression(props!, 'type')?.getText(sourceFile)).toBe("'button'");
+
+    const onClick = getPropertyExpression(props!, 'onClick');
+    expect(onClick?.getText(sourceFile), '点击徽标应恢复语音输出').toContain('toggleSoundMuted');
+    expect(onClick?.getText(sourceFile), '点击徽标不应触发 orb 的点击').toContain('stopPropagation');
+    expect(getPropertyExpression(props!, 'onPointerDown'), '徽标不应抢占 orb 的拖动').toBeDefined();
+    expect(getPropertyExpression(props!, 'onKeyDown'), '徽标应阻止键盘事件冒泡到 orb').toBeDefined();
+
+    for (const name of ['title', 'aria-label']) {
+      const value = getPropertyExpression(props!, name);
+      expect(value, `静音徽标应有 ${name}`).toBeDefined();
+      expect(value!.getText(sourceFile), `${name} 应提示 omni 语音已关闭并可恢复`).toContain('语音已关闭');
+    }
+
+    const gate = badge.parent;
+    if (!gate || !ts.isConditionalExpression(gate)) {
+      throw new Error('静音徽标应由 soundMuted 条件渲染');
+    }
+    expect(gate.condition.getText(sourceFile).trim()).toBe('soundMuted');
+    expect(unwrapExpression(gate.whenFalse).kind).toBe(ts.SyntaxKind.NullKeyword);
+
+    const badgeText = badge.getText(sourceFile);
+    expect(badgeText, '徽标包含声音图标').toContain('ofish-mute-badge-speaker');
+    expect(badgeText, '徽标包含红色叉').toContain('ofish-mute-badge-x');
+    expect(badgeText, '声音图标使用 iconSpeaker').toContain('iconSpeaker(14)');
+    expect(badgeText, '红叉使用 iconClose').toContain('iconClose(9)');
+  });
+
+  it('静音徽标 CSS 位于左上角，收起态与后台任务数量角标错开且不覆盖展开按钮', () => {
+    const mainRule = CSS_RULES.find((rule) => rule.selector === '.ofish-mute-badge');
+    expect(mainRule, '找不到 .ofish-mute-badge 的 CSS 规则').toBeDefined();
+    const declarations = mainRule!.declarations;
+    expect(declarations).toMatch(/position:\s*absolute/);
+    expect(declarations).toMatch(/top:\s*2px/);
+    expect(declarations).toMatch(/left:\s*2px/);
+    expect(declarations).toMatch(/z-index:\s*6/);
+    expect(declarations).not.toMatch(/(?:^|[;\s])right\s*:/);
+
+    const shiftRule = CSS_RULES.find(
+      (rule) => rule.selector.includes('.ofish-launcher-task-badge') && rule.selector.includes('.ofish-mute-badge'),
+    );
+    expect(shiftRule, '应有规则在后台任务角标存在时错开静音徽标').toBeDefined();
+    expect(shiftRule!.declarations, '静音徽标应下移到任务角标下方').toMatch(/top:\s*(?:2[4-9]|[3-9]\d)px/);
+
+    const focusRule = cssRulesForClass('ofish-mute-badge').find((rule) => /:focus-visible/.test(rule.selector));
+    expect(focusRule, '静音徽标应有键盘焦点样式').toBeDefined();
+    expect(focusRule!.declarations).toMatch(/outline\s*:/);
+  });
+
+  it('结束通话与组件卸载时恢复未静音', () => {
+    const resetText = findVariableDeclaration('resetSoundMuted')?.initializer?.getText(sourceFile) ?? '';
+    expect(resetText, '复位时清空 ref').toContain('soundMutedRef.current = false;');
+    expect(resetText, '复位时清空 state').toContain('setSoundMuted(false);');
+    expect(resetText, '复位时恢复 master gain').toContain('p.gain.gain.value = 1;');
+
+    const text = sourceFile.text;
+    expect(text, '断开连接时应恢复未静音').toMatch(/if \(!status\.connected\) \{[\s\S]*?resetSoundMuted\(\);/);
+    expect(text, '组件卸载时应恢复未静音').toMatch(
+      /\/\/ 卸载清理[\s\S]*?resetSoundMuted\(\);[\s\S]*?stopPlayback\(\);/,
+    );
   });
 });
 

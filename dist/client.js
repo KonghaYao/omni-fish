@@ -945,6 +945,30 @@ window.__ModuleLoader__.load({
   pointer-events: none;
   user-select: none;
 }
+/* 手动静音 omni 语音输出（「闭上耳朵」）：圆球左上角红叉 + 声音图标提示
+   若后台任务角标也在左上角，则把静音徽标下移，避免两个角标重叠。 */
+.ofish-mute-badge {
+  position: absolute; left: 2px; top: 2px; z-index: 6;
+  width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(220,38,38,.28);
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  box-shadow: 0 2px 8px rgba(15,23,42,.18);
+  cursor: pointer;
+}
+.ofish-mute-badge:hover { border-color: rgba(220,38,38,.5); color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-mute-badge:focus-visible { outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 2px; }
+.ofish-mute-badge-x {
+  position: absolute; right: -3px; top: -3px;
+  width: 14px; height: 14px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #fff; color: #dc2626;
+  box-shadow: 0 1px 3px rgba(15,23,42,.18);
+}
+/* 收起态同时显示后台任务数量角标时，静音徽标下移，展开按钮仍在右上角。 */
+.ofish-orb-wrap .ofish-launcher-task-badge ~ .ofish-mute-badge { top: 28px; }
 
 /* 用户/委派文本：作为浮窗外的一行短暂字幕，不参与浮窗尺寸，不抢占 orb 的点击与拖动。 */
 .ofish-user-line {
@@ -1111,6 +1135,7 @@ window.__ModuleLoader__.load({
             d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
         }), h('circle', { cx: 12, cy: 12, r: 3 })));
         const iconClose = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M6 6l12 12M18 6L6 18' })));
+        const iconSpeaker = (size) => svg(size || 16, h(React.Fragment, null, h('path', { d: 'M4 9.5h3.2L12 6v12l-4.8-3.5H4z' }), h('path', { d: 'M15 9a4.2 4.2 0 0 1 0 6' }), h('path', { d: 'M17.5 6.5a7.6 7.6 0 0 1 0 11' })));
         const iconLock = (size) => svg(size || 12, h(React.Fragment, null, h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' })));
         // ---- orb 内部极光丝带：Canvas 2D 绘制（液态丝带，接近参考图的白色玻璃球） ----
         const ORB_PALETTES = {
@@ -2229,6 +2254,8 @@ void main() {
             // ---- 音视频（麦克风/摄像头/播放） ----
             const [avError, setAvError] = useState(null);
             const [speaking, setSpeaking] = useState(false);
+            const [soundMuted, setSoundMuted] = useState(false);
+            const soundMutedRef = useRef(false);
             const speakingTimerRef = useRef(null);
             const [cameraOn, setCameraOn] = useState(false);
             const [cameraFacing, setCameraFacing] = useState('user');
@@ -2584,11 +2611,39 @@ void main() {
                 if (!AC)
                     return;
                 if (!playRef.current)
-                    playRef.current = { ctx: new AC(), nextTime: 0, analyser: null };
+                    playRef.current = { ctx: new AC(), nextTime: 0, analyser: null, gain: null };
                 const p = playRef.current;
                 if (p.ctx.state === 'suspended')
                     p.ctx.resume().catch(() => { });
-                // 播放链路：source → AnalyserNode → destination（orb 仍响应播放侧声音）。
+                // 播放链路：source → master gain（静音模式置 0）→ AnalyserNode → destination。
+                // gain 放在分析节点前，静音时 orb 也不再对播放声音做响应；不修改播放时序。
+                if (!p.gain) {
+                    try {
+                        const gain = p.ctx.createGain();
+                        gain.gain.value = soundMutedRef.current ? 0 : 1;
+                        p.gain = gain;
+                        if (!p.analyser) {
+                            try {
+                                const analyser = p.ctx.createAnalyser();
+                                analyser.fftSize = 512;
+                                analyser.smoothingTimeConstant = 0.6;
+                                analyser.connect(p.ctx.destination);
+                                p.analyser = analyser;
+                                audioMeterRef.current.play = analyser;
+                            }
+                            catch {
+                                p.analyser = null;
+                            }
+                        }
+                        if (p.analyser)
+                            gain.connect(p.analyser);
+                        else
+                            gain.connect(p.ctx.destination);
+                    }
+                    catch {
+                        p.gain = null;
+                    }
+                }
                 if (!p.analyser) {
                     try {
                         const analyser = p.ctx.createAnalyser();
@@ -2612,7 +2667,9 @@ void main() {
                     ch[i] = dv.getInt16(i * 2, true) / 32768;
                 const src = p.ctx.createBufferSource();
                 src.buffer = buffer;
-                if (p.analyser)
+                if (p.gain)
+                    src.connect(p.gain);
+                else if (p.analyser)
                     src.connect(p.analyser);
                 else
                     src.connect(p.ctx.destination);
@@ -2632,6 +2689,34 @@ void main() {
                         return;
                     setSpeaking(false);
                 }, remaining);
+            };
+            const toggleSoundMuted = () => {
+                const next = !soundMutedRef.current;
+                soundMutedRef.current = next;
+                setSoundMuted(next);
+                const p = playRef.current;
+                if (p && p.gain) {
+                    try {
+                        p.gain.gain.value = next ? 0 : 1;
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                }
+            };
+            // 结束通话 / 卸载时恢复未静音，避免静音状态跨通话残留。
+            const resetSoundMuted = () => {
+                soundMutedRef.current = false;
+                setSoundMuted(false);
+                const p = playRef.current;
+                if (p && p.gain) {
+                    try {
+                        p.gain.gain.value = 1;
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                }
             };
             const stopPlayback = () => {
                 if (speakingTimerRef.current) {
@@ -3274,6 +3359,7 @@ void main() {
             useEffect(() => {
                 if (!status.connected) {
                     audioGenRef.current += 1;
+                    resetSoundMuted();
                     stopMic();
                     stopPlayback();
                     stopScreen();
@@ -3427,6 +3513,7 @@ void main() {
             }, [cameraOn, cameraPreviewVersion]);
             // 卸载清理
             useEffect(() => () => {
+                resetSoundMuted();
                 stopMic();
                 stopCamera();
                 stopScreen();
@@ -3942,6 +4029,23 @@ void main() {
                     'aria-label': runningTasks.length + ' 个后台任务正在运行',
                     title: runningTasks.length + ' 个后台任务正在运行',
                 }, runningTasks.length)
+                : null, soundMuted
+                ? h('button', {
+                    type: 'button',
+                    className: 'ofish-mute-badge',
+                    title: 'omni 语音已关闭，点击睁开耳朵（麦克风仍在聆听）',
+                    'aria-label': 'omni 语音已关闭，点击睁开耳朵',
+                    onClick: (event) => {
+                        event.stopPropagation();
+                        toggleSoundMuted();
+                    },
+                    onPointerDown: (event) => event.stopPropagation(),
+                    onKeyDown: (event) => {
+                        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                            event.stopPropagation();
+                        }
+                    },
+                }, h('span', { className: 'ofish-mute-badge-speaker' }, iconSpeaker(14)), h('span', { className: 'ofish-mute-badge-x' }, iconClose(9)))
                 : null, collapsed
                 ? h('button', {
                     type: 'button',
@@ -4004,6 +4108,16 @@ void main() {
                 disabled: screenDisabled,
                 onClick: () => toggleScreen(!screenOn),
             }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
+            const soundControl = h('div', { className: 'ofish-orb-control-wrap' + (soundMuted ? ' is-on' : '') }, h('button', {
+                type: 'button',
+                className: 'ofish-orb-control' + (soundMuted ? ' is-on' : ''),
+                'aria-label': soundMuted ? '睁开耳朵，恢复 omni 语音输出' : '闭上耳朵，关闭 omni 语音输出',
+                'aria-pressed': soundMuted,
+                title: soundMuted
+                    ? '睁开耳朵，恢复 omni 语音输出（麦克风仍在聆听）'
+                    : '闭上耳朵，只静音 omni 的语音输出，不影响麦克风聆听',
+                onClick: toggleSoundMuted,
+            }, iconSpeaker(16)), h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '睁开耳朵' : '闭上耳朵'));
             // 卡片只做侧边弹层，不再通过移动窗口来给卡片腾空间；窗口位置始终由用户/默认锚点决定。
             const cardsVisible = !collapsed && (messagesOpen || settingsOpen);
             const cardsStacked = cardsVisible && !narrowLayout && messagesOpen && settingsOpen;
@@ -4039,7 +4153,7 @@ void main() {
                 }, h('span', { className: 'ofish-user-line-label' }, userLine.label), h('span', { className: 'ofish-user-line-text' }, userLine.text))
                 : null;
             const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed
-                ? h('div', { className: 'ofish-orb-controls' }, cameraControl, cameraFacingControl, screenControl)
+                ? h('div', { className: 'ofish-orb-controls' }, cameraControl, cameraFacingControl, screenControl, soundControl)
                 : null), !collapsed && singleCamera
                 ? h('div', { className: 'ofish-camera-hint', id: 'ofish-camera-hint', role: 'status' }, '当前设备只有一个摄像头，无法切换前/后摄')
                 : null, !collapsed
