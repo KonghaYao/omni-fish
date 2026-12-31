@@ -13,7 +13,7 @@
 | 文件                        | 职责                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/index.ts`              | Host 插件：配置/偏好、MiniCpmClient 连接、delegate_task 处理、任务模型、历史持久化与注入、HTTP 路由与音频 WS                         |
-| `src/client.ts`             | `shell.overlay` 浮窗：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置独立卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
+| `src/client.ts`             | `shell.overlay` 浮动窗口 + `sidebar.right.pane.tab` 侧边栏模式（同一实例 portal）：圆球 + 摄像头/屏幕共享悬浮控件 + 消息详情/设置卡片；麦克风采集、摄像头帧、音频播放、任务与 transcript 轮询 |
 | `src/lib/minicpm-client.ts` | `semantic-v5` 实时协议最小 WebSocket 客户端（先 `import('ws')`，失败回退 DSH 安装内的 `ws`）                                         |
 | `src/lib/dsh-bridge.ts`     | 进程内 DSH agent 桥：主 agent `steer` + `watch`（assistant-stream / turn-stopping），以及 `watchTurn` 工具                           |
 | `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本；含宿主生成的 delegate_task 任务清单与同毫秒边界保护          |
@@ -54,13 +54,13 @@
   - 把本次 `tool_call_id` 登记到任务的 `pendingToolCalls`，不立即回 `input.tool_result`（omni 可以继续对话/聆听）。
   - 结果由 DSH 主 agent **主动调用 `omni_reply` 工具**回复：工具 execute 里把 `text` 作为 `input.tool_result` 回给 `pendingToolCalls` 里的每个 `tool_call_id`（`text + "\n\n[task_id: <task_id>]"`），同时更新 task（done/result）、`push({role:'agent'})` 写入 transcript、清空挂起列表；之后再调用 `omni_reply` 改为 `input.standalone_event` 追加播报，避免同一个 toolCallId 重复回 tool_result。
   - `agent/turn-stopping` 不再自动把 assistant 文本当结果发出去：若任务仍有挂起的 tool call，会 steer 提醒主 agent 调用 `omni_reply`（最多 2 次）；仍无回复才延迟 8s 兜底交付最近文本一次。
-  - 失败（steer 抛错等）时给该 tool call 回错误 `input.tool_result` 并摘掉登记；只有找不到任何挂起 tool call 时才回退 `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)`。
+  - 失败（steer 抛错等）时给该任务所有仍有效的 pending tool call 各回错误 `input.tool_result`，再清空并标 error；发送未被确认时保留 pending、退回 outbox 重试，避免任务 error 但 Omni 永远收不到失败。成功结果同理：优先回所有有效 pending，没有有效调用时回退 `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)`，仍未确认则进 outbox。
   - 同一主任务可反复追加：不带 `task_id` 的新主任务消息会并入当前仍在进行的 main 任务（`amendments` 数组累积）；带 `task_id` 指向已有主任务也走 `steer`。
-  - 重复委派即时合并：与当前任务/已有 `amendments` 规范化后完全相同的调用，立即回 interim ack；不重复 `steer`、登记 tool call 或写 task transcript。首个有效调用继续等最终结果。不同文本仍按追加投递。新会话 `session.created` 会清理旧会话 pending tool call。
+  - 重复委派即时合并：与当前任务/已有 `amendments` 规范化后完全相同的调用，只有当前会话仍有已实际 steer 且主 agent 仍存活的 pending 时才回 interim ack；不重复 `steer`、登记 tool call 或写 task transcript。否则主任务会真正重新 steer（无可用主 agent 时回显式失败 tool_result），不会只登记 pending 就宣称处理中。不同文本仍按追加投递。新会话 `session.created` 清理旧会话 pending tool call，但任务上的 `awaitingReply` 标志保留，turn-stopping 提醒/兜底不会因无 pending 被跳过。
 - **独立任务（兼容路径）**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
   - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。
-- 未连接时的回复：`omni_reply` 结果进持久 MQ（`.omni-outbox.json`，同 taskId+text 去重）；omni 会话 `created` 后按序用 `input.standalone_event` 补发并收尾任务；纯语音会话（fc_duplex=false）发不了 standalone 时保留队列，`/status` 暴露 `outbox` 摘要。
+- 发送确认与回复 MQ：`MiniCpmClient.sendToolResult/sendStandalone` 返回是否真的写入已打开的 socket，宿主只在返回 true 时清 pending/标 done，并把 `omni_reply` 的 `delivered` 置为 true；未连接、断线、socket 未就绪或 `fc_duplex=false` 时结果（含失败结果）进持久 MQ（`.omni-outbox.json`，按 taskId+text+outcome 去重），任务保持待交付。omni 会话 `created` 后按序用 `input.standalone_event` 补发，确认发出后才收尾；纯语音会话保留队列，`/status` 暴露 `outbox` 摘要与任务 `awaitingReply`。
 - 任务列表状态：`id`（`main-N` / `task-N`）、`kind`、`task`、`amendments`、`status`、`step`、`progress`、时间戳、结果/错误；最多保留 30 条。
 
 ## 历史持久化与上下文注入
@@ -77,11 +77,12 @@
 - `voiceRef`：本地 WAV 路径（校验：≤32MB、RIFF/WAVE、format=1、1 声道、16000Hz、16 位）；通过后 base64 按 `audioRef` 形状放入 `session.init.tts_prompt_audio`。为空则不发送、行为不变。设置页把它收在「高级 · 私有化部署」折叠区（默认收起）：音色克隆需要私有化部署，托管端点会忽略。
 - 音色回执：`session.created` 的 `resume.tts_prompt_audio_sha256` / `system_audio_sha256` 与发出去的参考音频 sha256 对账，结果记在 `/status.voiceCheck`（`accepted`，`reason: ok | replaced | unreported`，只暴露 sha 前 12 位）。
 - 两者可通过 `POST /api/omni-fish/v4/voice` 保存到 `.omni-prefs.json`；设置页改动下次 start 生效。
-- 手动静音（「闭上耳朵」/「睁开耳朵」）：前端按钮同时关闭 omni 语音输出与麦克风唤醒/聆听输入。播放侧只控制 master GainNode，静音时 `gain=0`，播放链路为 source → master gain → AnalyserNode → destination，orb 不再响应播放声音；采集侧停止麦克风并释放 track/AudioContext，发送 mute 控制让后台清空未满 1 秒 buffer、忽略静音期间的二进制音频并停止 `input.append`；摄像头/屏幕共享、音频 WebSocket 与 TTS 下行不关闭。静音时圆球左上角显示红色叉 + 声音图标徽标，点击徽标即可恢复；收起态与后台任务数量角标上下错开，右上角展开按钮保持独立。停止通话或组件卸载时复位为未静音。
+- 手动静音（「闭上耳朵」/「恢复聆听」）：前端按钮同时关闭 omni 语音输出与麦克风唤醒/聆听输入。播放侧只控制 master GainNode，静音时 `gain=0`，播放链路为 source → master gain → AnalyserNode → destination，orb 不再响应播放声音；采集侧停止麦克风并释放 track/AudioContext，发送 mute 控制让后台清空未满 1 秒 buffer、忽略静音期间的二进制音频并停止 `input.append`；摄像头/屏幕共享、音频 WebSocket 与 TTS 下行不关闭。静音时圆球左上角显示红色叉 + 声音图标徽标，点击徽标即可恢复；收起态与后台任务数量角标上下错开，右上角展开按钮保持独立。停止通话或组件卸载时复位为未静音。
 
 ## 浮窗与卡片
 
-- **浮窗**：通过 `shell.overlay` 注册（不再注册 `sidebarRightTabs`/`sidebar.right.pane.tab`）；默认收起为顶部居中 76px 圆球（可拖动到任意位置），悬停后点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。首次进入（localStorage 无 `ofish.floating.v2`）时直接展开并打开设置页，已有用户保持上次状态。浮窗用 root `ResizeObserver` 实测 overlay frame，尺寸、卡片和夹紧均以 frame 为基准（不用 `100vw/100vh`），避免被上下左右裁剪；最新 `user` / `task` 文本作为浮窗外的一行字幕短暂出现（4 秒没有新的对话动态则自动消失），不参与浮窗尺寸。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
+- **浮动 / 侧边栏模式**：客户端用 localStorage `ofish.mode.v1` 保存模式，默认浮动。`shell.overlay` 只注册一个常驻 `OmniFishFloating` 实例；侧边栏模式下它不渲染浮动根 DOM，而是通过 `ReactDOM.createPortal` 把同一实例的 UI 渲染进 `sidebar.right.pane.tab` 的 portal 容器（当前没有可见标签时返回 null）。因此浮动 orb/launcher/浮窗不渲染、不捕获指针，通话与客户端音视频因组件不卸载而保持。模式变化不重新注册 slot：`sidebarRightTabs`（id `@konghaoyao/omni-fish`、kind `omni-fish`、`multiple: false`、带 guide 入口）与 `sidebar.right.pane.tab` / `.title` 各在 `ctx.effect` 中注册一次。控制器 `enterSidebarMode` 只打开/聚焦当前会话已有标签，`enterFloatingMode` 只关闭当前会话的 omni-fish 标签；`registerCloseHandler` 在最后一个标签关闭时把模式回退浮动；会话切换/刷新时确保标签存在。切换按钮：浮窗顶部栏「切换到侧边栏模式」，侧边栏 tab 标题（面板头部）与侧边栏内标题栏「切换到浮动模式」，均带 title/aria-label。侧边栏模式强制展开（`compact=false`），复用 chatPane/contextMeter/cards/bottomBar 与 orb/声音控制，运行中的任务数量显示在标题栏；消息详情/设置卡片在侧边栏内以流式卡片展示。
+- **浮窗**：通过 `shell.overlay` 注册（同时注册 `sidebarRightTabs` 与 `sidebar.right.pane.tab(.title)` 供侧边栏模式使用）；默认收起为顶部居中 76px 圆球（可拖动到任意位置），悬停后点击箭头展开约 372px 浮窗；圆球和浮窗都可拖动，几何/折叠/卡片状态存 localStorage。首次进入（localStorage 无 `ofish.floating.v2`）时直接展开并打开设置页，已有用户保持上次状态。浮窗用 root `ResizeObserver` 实测 overlay frame，尺寸、卡片和夹紧均以 frame 为基准（不用 `100vw/100vh`），避免被上下左右裁剪；最新 `user` / `task` 文本作为浮窗外的一行字幕短暂出现（4 秒没有新的对话动态则自动消失），不参与浮窗尺寸。浮窗按 `useSessions` 的 `retainedBy.mainView` 绑定当前会话；未加载完/无会话时禁用开始通话。
 - **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；未连接时点击圆球开始通话；已连接时点击圆球进入消息详情（若处于收起态则先展开浮窗），不再由圆球结束通话；结束通话走底部按钮；浮窗收起用右上角折叠按钮。向上箭头仅悬停或键盘聚焦时出现，才展开浮窗；圆球可拖动。最小化不停止通话/音频。麦克风与 omni 播放链路各挂一个 `AnalyserNode`，约 33fps 读取 RMS、频谱质心与高频能量，平滑后以 `--ofish-audio-scale` 驱动 orb 轻微放大（不触发 React 重渲染）。圆球旁另有「闭上耳朵」手动静音控件；静音时圆球左上角出现红叉声音徽标，详情见「声音设置」。
 - **语音触发词（软性，已临时隐藏）**：`.omni-prefs.json` 保留 `triggerEnabled` / `triggerWord` 配置，但软提示词门控无效，设置项与提示词注入已按 [issue #1](https://github.com/KonghaYao/omni-fish/issues/1) 临时关闭；后续需本地 KWS 硬门控。
 - **消息详情 / 设置**：消息详情卡片顶部是紧凑的「后台任务」面板（主任务/独立标签、状态点、状态、耗时、追加次数；标题两行截断；默认只显示最近完成 3 条，可展开全部），下方是扁平的角色时间线 transcript（去掉厚重卡片背景/阴影）；两个独立卡片；已有用户默认关闭，首次进入自动打开设置；从主浮窗顶部按钮打开，各有标题与关闭按钮；窄屏一次只显示一张，宽屏按窗口两侧剩余空间自适应（两个同时打开时上下堆叠）；打开/关闭卡片不改变浮窗位置；卡片不独立持有媒体/轮询引擎。

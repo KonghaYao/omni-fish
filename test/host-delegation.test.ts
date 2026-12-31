@@ -57,6 +57,8 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     toolResults: Array<{ toolCallId: string; content: string }> = [];
     standalones: string[] = [];
     audioAppends: Array<{ audio: string; opts: any }> = [];
+    failToolResults = false;
+    failStandalone = false;
 
     constructor(options: any = {}) {
       this.options = options;
@@ -76,11 +78,15 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     }
 
     sendToolResult(toolCallId: string, content: string) {
+      if (this.failToolResults) return false;
       this.toolResults.push({ toolCallId, content });
+      return true;
     }
 
     sendStandalone(text: string) {
+      if (this.failStandalone) return false;
       this.standalones.push(text);
+      return true;
     }
 
     send() {}
@@ -131,6 +137,7 @@ type MockAgent = {
     remove: ReturnType<typeof vi.fn>;
   };
   listenerCount: (event: string) => number;
+  emit: (event: string, payload?: any) => void;
 };
 
 const createAgent = (id: string): MockAgent => {
@@ -172,6 +179,9 @@ const createAgent = (id: string): MockAgent => {
     // watchMain / watchTurn 才用，apply 的 delegate 主路径不会 await 它。
     whenIdle: vi.fn(() => new Promise<void>(() => {})),
     listenerCount: (event: string) => handlers.get(event)?.size ?? 0,
+    emit: (event: string, payload?: any) => {
+      for (const handler of [...(handlers.get(event) ?? [])]) handler(payload);
+    },
   };
 };
 
@@ -195,6 +205,7 @@ type Harness = ReturnType<typeof createHarness>;
 const createHarness = () => {
   const routes: RouteRecord[] = [];
   const upgrades: UpgradeRecord[] = [];
+  const tools: Array<{ name: string; execute: (args: Record<string, unknown>) => any }> = [];
   const effects: Array<{ label?: unknown; dispose?: unknown }> = [];
   const listeners: Array<{ event: string; handler?: unknown }> = [];
 
@@ -227,7 +238,12 @@ const createHarness = () => {
       set: vi.fn(async () => {}),
     },
     agents,
-    tools: { register: vi.fn(() => () => {}) },
+    tools: {
+      register: vi.fn((tool: { name: string; execute: (args: Record<string, unknown>) => any }) => {
+        tools.push(tool);
+        return () => {};
+      }),
+    },
     get: vi.fn(() => undefined),
     effect: vi.fn((fn: () => unknown, label?: string) => {
       const dispose = fn();
@@ -253,7 +269,7 @@ const createHarness = () => {
     }
   };
 
-  return { ctx, agents, routes, upgrades, effects, listeners, disposeAll };
+  return { ctx, agents, routes, upgrades, tools, effects, listeners, disposeAll };
 };
 
 let harness: Harness;
@@ -339,6 +355,19 @@ const delegateEvent = (toolCallId: string, message: string) => ({
 
 const emitDelegate = async (client: any, toolCallId: string, message: string) => {
   return client.onEvent(delegateEvent(toolCallId, message));
+};
+
+const callOmniReply = async (args: Record<string, unknown>) => {
+  const tool = harness.tools.find((candidate) => candidate.name === 'omni_reply');
+  expect(tool).toBeDefined();
+  return await tool!.execute(args);
+};
+
+/** 触发一次主 agent 的 assistant 文本与 turn-stopping（watchMain 依赖这两个事件）。 */
+const finishTurn = (agent: MockAgent, text: string) => {
+  agent.emit('agent/assistant-stream', { agent, frame: { type: 'chunk', text } });
+  agent.emit('agent/assistant-stream', { agent, frame: { type: 'end' } });
+  agent.emit('agent/turn-stopping', { agent, turn: 1 });
 };
 
 /** 重新装配插件并注入一份历史（用于模拟已有的用户 ASR transcript）。 */
@@ -620,6 +649,117 @@ describe('host delegate_task 事件流', () => {
     const delivery = exact.steer.mock.calls[0][0].content[0].text;
     expect(delivery).toContain('提醒我明天七点开会');
     expect(delivery).not.toContain('【用户原话（ASR，仅供核对）】');
+  });
+
+  it('重复调用没有当前会话有效 pending 时重新 steer，不返回假成功 ack，也不会给同一调用重复结果', async () => {
+    const agent = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? agent : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '查一下今天的天气');
+    // 新会话让 call-1 失效，但任务仍 running。
+    client.onSession({ type: 'created', frame: {} });
+    await emitDelegate(client, 'call-2', '查一下今天的天气');
+
+    // 没有有效 pending 时真正重新 steer，而不是只登记 pending 后挂起或假成功。
+    expect(agent.steer).toHaveBeenCalledTimes(2);
+    expect(client.toolResults).toHaveLength(0);
+    const rearmed = await statusOf();
+    expect(rearmed.tasks[0]).toMatchObject({ status: 'running', pendingToolCalls: 1, awaitingReply: true });
+
+    // 现在才有了当前会话的有效 pending：下一条重复调用才能收到一次「处理中」ack。
+    await emitDelegate(client, 'call-3', '查一下今天的天气');
+    expect(agent.steer).toHaveBeenCalledTimes(2);
+    expect(client.toolResults).toEqual([
+      expect.objectContaining({ toolCallId: 'call-3', content: expect.stringContaining('已在后台处理中') }),
+    ]);
+
+    // 最终结果只回给真正挂起等待的 call-2；call-3 已经 ack，不能再次收到结果。
+    const reply = await callOmniReply({ text: '今天晴' });
+    expect(reply).toMatchObject({ ok: true, delivered: true, via: 'tool_result', tool_calls: 1 });
+    expect(client.toolResults).toEqual([
+      expect.objectContaining({ toolCallId: 'call-3', content: expect.stringContaining('已在后台处理中') }),
+      expect.objectContaining({ toolCallId: 'call-2', content: expect.stringContaining('今天晴') }),
+    ]);
+    const finalStatus = await statusOf();
+    expect(finalStatus.tasks[0]).toMatchObject({ status: 'done', pendingToolCalls: 0, awaitingReply: false });
+  });
+
+  it('session.created 清掉旧 tool_call_id 后，turn-stopping 仍会提醒并通过兜底把结果送到 omni', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createAgent('session-agent');
+      harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? agent : undefined));
+      const client = await startSession({ sessionId: 'session-agent', tools: true });
+
+      await emitDelegate(client, 'call-1', '检查日志');
+      client.onSession({ type: 'created', frame: {} });
+      const cleared = await statusOf();
+      expect(cleared.tasks[0]).toMatchObject({ status: 'running', pendingToolCalls: 0, awaitingReply: true });
+
+      finishTurn(agent, '日志已检查完');
+      expect(agent.steer).toHaveBeenCalledTimes(2);
+      expect(agent.steer.mock.calls[1][0].content[0].text).toContain('omni 正在等待回复');
+
+      finishTurn(agent, '日志已检查完');
+      expect(agent.steer).toHaveBeenCalledTimes(3);
+      finishTurn(agent, '日志已检查完');
+      await vi.advanceTimersByTimeAsync(8000);
+
+      expect(client.standalones).toHaveLength(1);
+      expect(client.standalones[0]).toContain('日志已检查完');
+      const finalStatus = await statusOf();
+      expect(finalStatus.tasks[0]).toMatchObject({ status: 'done', pendingToolCalls: 0, awaitingReply: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('主任务失败时，同一任务所有仍有效的 pending 调用都收到失败结果', async () => {
+    const agent = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? agent : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '任务一');
+    await emitDelegate(client, 'call-2', '任务二');
+    agent.steer.mockImplementationOnce(() => {
+      throw new Error('steer 失败');
+    });
+    await emitDelegate(client, 'call-3', '任务三');
+
+    expect(client.toolResults).toHaveLength(3);
+    expect(client.toolResults.map((result) => result.toolCallId).sort()).toEqual(['call-1', 'call-2', 'call-3']);
+    for (const result of client.toolResults) {
+      expect(result.content).toContain('任务失败：steer 失败');
+    }
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({ status: 'error', pendingToolCalls: 0, awaitingReply: false });
+    expect(status.tasks[0].error).toContain('steer 失败');
+  });
+
+  it('结果发送未被确认时不标 done/不清 pending，退回 outbox 后再补发，delivered 语义为 false', async () => {
+    const agent = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? agent : undefined));
+    const client = await startSession({ sessionId: 'session-agent', tools: true });
+    client.onSession({ type: 'created', frame: {} });
+
+    await emitDelegate(client, 'call-1', '检查日志');
+    client.failToolResults = true;
+    const reply = await callOmniReply({ text: '日志正常' });
+
+    expect(reply).toMatchObject({ ok: true, queued: true, delivered: false });
+    expect(client.toolResults).toHaveLength(0);
+    const pending = await statusOf();
+    expect(pending.tasks[0]).toMatchObject({ status: 'running', pendingToolCalls: 1, awaitingReply: true });
+    expect(pending.tasks[0].result).toBe('');
+    expect(pending.transcript.some((row) => row.role === 'agent' && row.text === '日志正常')).toBe(false);
+
+    // outbox 的 300ms 重试在同一个 tools 会话里用 standalone 补发，确认后才收尾。
+    await vi.waitFor(() => expect(client.standalones).toHaveLength(1), { timeout: 2000 });
+    expect(client.standalones[0]).toContain('日志正常');
+    const delivered = await statusOf();
+    expect(delivered.tasks[0]).toMatchObject({ status: 'done', pendingToolCalls: 0, awaitingReply: false });
+    expect(delivered.transcript.some((row) => row.role === 'agent' && row.text === '日志正常')).toBe(true);
   });
 });
 

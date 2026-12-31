@@ -592,19 +592,19 @@ describe('手动关闭 omni 语音输出与聆听（闭上耳朵）', () => {
   const soundControlText = findVariableDeclaration('soundControl')?.initializer?.getText(sourceFile) ?? '';
   const muteBadgeCalls = hCallsIn(sourceFile).filter((call) => hCallClassName(call) === 'ofish-mute-badge');
 
-  it('提供可恢复的「闭上耳朵 / 睁开耳朵」控制，并放在圆球旁控件区', () => {
+  it('提供可恢复的「闭上耳朵 / 恢复聆听」控制，并放在圆球旁控件区', () => {
     const text = sourceFile.text;
     expect(text, '应有手动静音状态').toContain('const [soundMuted, setSoundMuted] = useState(false);');
     expect(text, '应有同步给播放链路的 ref').toContain('const soundMutedRef = useRef(false);');
     expect(text, '应有静音切换处理').toContain('const toggleSoundMuted = ');
     expect(soundControlText, '应有圆球旁的声音控制').toContain('iconSpeaker(16)');
-    expect(soundControlText, '未静音显示「闭上耳朵」').toContain("soundMuted ? '睁开耳朵' : '闭上耳朵'");
+    expect(soundControlText, '未静音显示「闭上耳朵」').toContain("soundMuted ? '恢复聆听' : '闭上耳朵'");
     expect(soundControlText, '静音按钮应暴露切换状态').toContain("'aria-pressed': soundMuted");
     expect(soundControlText, '静音按钮应有可访问名称').toContain("'aria-label': soundMuted");
     expect(soundControlText, '静音按钮应有 title 提示').toContain('title: soundMuted');
     expect(soundControlText, '提示同时关闭语音输出与麦克风聆听').toContain('关闭 omni 语音输出并停止麦克风聆听');
     expect(soundControlText, 'title 说明会同时关闭麦克风聆听').toContain('同时关闭 omni 语音输出与麦克风聆听');
-    expect(soundControlText, '恢复时说明重新开启麦克风聆听').toContain('恢复 omni 语音输出与麦克风聆听');
+    expect(soundControlText, '恢复时说明重新开启麦克风聆听').toContain('重新开启 omni 语音输出与麦克风聆听');
     expect(soundControlText, '点击后切换静音状态').toContain('onClick: toggleSoundMuted');
 
     const controlsCall = hCallsIn(sourceFile).find((call) =>
@@ -688,7 +688,7 @@ describe('手动关闭 omni 语音输出与聆听（闭上耳朵）', () => {
       const text = value!.getText(sourceFile);
       expect(text, `${name} 应提示 omni 语音已关闭并可恢复`).toContain('已关闭');
       expect(text, `${name} 应说明麦克风聆听也已停止`).toContain('麦克风');
-      expect(text, `${name} 应提示可点击睁开耳朵`).toContain('睁开耳朵');
+      expect(text, `${name} 应提示可点击恢复聆听`).toContain('恢复聆听');
     }
 
     const gate = badge.parent;
@@ -852,7 +852,7 @@ describe('收起态左上角后台任务数量角标', () => {
   );
   const badgeRules = cssRulesForClass('ofish-launcher-task-badge');
 
-  it('只在 collapsed 且存在正在运行的任务时渲染', () => {
+  it('只在收起态（floating 的 compact）且存在正在运行的任务时渲染', () => {
     expect(badgeCalls, '应渲染一个 ofish-launcher-task-badge').toHaveLength(1);
     const badge = badgeCalls[0];
 
@@ -869,11 +869,11 @@ describe('收起态左上角后台任务数量角标', () => {
 
     const gate = badge.parent;
     if (!gate || !ts.isConditionalExpression(gate)) {
-      throw new Error('后台任务角标应使用 collapsed && runningTasks.length > 0 ? ... : null 条件渲染');
+      throw new Error('后台任务角标应使用 compact && runningTasks.length > 0 ? ... : null 条件渲染');
     }
     const condition = gate.condition.getText(sourceFile);
-    const visible = (collapsed: boolean, runningTasks: unknown[]) =>
-      Boolean(new Function('collapsed', 'runningTasks', `return (${condition});`)(collapsed, runningTasks));
+    const visible = (compact: boolean, runningTasks: unknown[]) =>
+      Boolean(new Function('compact', 'runningTasks', `return (${condition});`)(compact, runningTasks));
 
     expect(visible(false, [{ status: 'running' }]), '展开态不显示后台任务角标').toBe(false);
     expect(visible(true, []), '0 个后台任务不显示角标').toBe(false);

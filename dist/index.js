@@ -267,6 +267,7 @@ export function apply(ctx, config = {}) {
                         speechThrough: typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
                         pending: 0,
                         pendingToolCalls: [],
+                        awaitingReply: false,
                         activation: null,
                         controller: null,
                         status: interrupted ? 'error' : t.status,
@@ -341,6 +342,7 @@ export function apply(ctx, config = {}) {
                 text: item.text,
                 ts: typeof item.ts === 'number' ? item.ts : Date.now(),
                 attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) ? item.attempts : 0,
+                outcome: item.outcome === 'error' ? 'error' : 'result',
             }));
         }
     }
@@ -372,11 +374,12 @@ export function apply(ctx, config = {}) {
             }
         }
     };
-    const enqueueOutboxReply = (entry, text) => {
-        const existing = outbox.items.find((item) => item.taskId === entry.id && item.text === text);
+    const enqueueOutboxReply = (entry, text, options = {}) => {
+        const outcome = options?.outcome === 'error' ? 'error' : 'result';
+        const existing = outbox.items.find((item) => item.taskId === entry.id && item.text === text && (item.outcome || 'result') === outcome);
         if (existing)
             return { item: existing, added: false };
-        const item = { id: randomUUID(), taskId: entry.id, text, ts: Date.now(), attempts: 0 };
+        const item = { id: randomUUID(), taskId: entry.id, text, ts: Date.now(), attempts: 0, outcome };
         outbox.items.push(item);
         void writeOutbox();
         return { item, added: true };
@@ -435,7 +438,7 @@ export function apply(ctx, config = {}) {
         let flushed = 0;
         try {
             for (const item of [...outbox.items]) {
-                if (!state.connected || client !== c || c.ws?.readyState !== 1)
+                if (!state.connected || client !== c)
                     break;
                 const canceledEntry = state.tasks.find((t) => t.id === item.taskId) || null;
                 if (canceledEntry && canceledEntry.status === 'canceled') {
@@ -444,12 +447,16 @@ export function apply(ctx, config = {}) {
                         outbox.items.splice(canceledIdx, 1);
                     continue;
                 }
+                let sent = false;
                 try {
-                    c.sendStandalone(`【后台任务结果 ${item.taskId}】\n${item.text}`);
+                    sent = c.sendStandalone(`【后台任务结果 ${item.taskId}】\n${item.text}`) === true;
                 }
-                catch (error) {
+                catch {
+                    sent = false;
+                }
+                if (!sent) {
                     item.attempts = (item.attempts || 0) + 1;
-                    state.outboxLastError = String(error?.message ?? error);
+                    state.outboxLastError = '发送未确认，结果保留在 outbox 等待重试';
                     continue;
                 }
                 const idx = outbox.items.indexOf(item);
@@ -457,19 +464,39 @@ export function apply(ctx, config = {}) {
                     outbox.items.splice(idx, 1);
                 const entry = state.tasks.find((t) => t.id === item.taskId) || null;
                 if (entry) {
-                    entry.status = 'done';
-                    entry.result = item.text;
-                    entry.progress = '';
-                    entry.error = null;
-                    entry.pending = 0;
-                    entry.finishedAt = Date.now();
-                    if (Array.isArray(entry.pendingToolCalls))
-                        entry.pendingToolCalls = [];
-                    clearReplyFallback(entry.id);
-                    entry.replyReminderKey = '';
-                    entry.replyReminderCount = 0;
+                    const failed = item.outcome === 'error';
+                    if (failed) {
+                        entry.status = 'error';
+                        entry.error = entry.error || item.text;
+                        entry.progress = '';
+                        entry.finishedAt = entry.finishedAt || Date.now();
+                    }
+                    else if (entry.kind === 'standalone' && entry.pending > 0) {
+                        // 同一个独立任务还有其它在途执行：这次补发只记录结果，不能提前标 done 或清掉别人的 pending。
+                    }
+                    else {
+                        entry.status = 'done';
+                        entry.result = item.text;
+                        entry.progress = '';
+                        entry.error = null;
+                        entry.pending = 0;
+                        entry.finishedAt = Date.now();
+                    }
+                    if (failed || !(entry.kind === 'standalone' && entry.pending > 0)) {
+                        entry.awaitingReply = false;
+                        if (Array.isArray(entry.pendingToolCalls))
+                            entry.pendingToolCalls = [];
+                        clearReplyFallback(entry.id);
+                        entry.replyReminderKey = '';
+                        entry.replyReminderCount = 0;
+                    }
                 }
-                push({ role: 'agent', text: item.text, ts: Date.now(), taskId: item.taskId });
+                push({
+                    role: item.outcome === 'error' ? 'error' : 'agent',
+                    text: item.text,
+                    ts: Date.now(),
+                    taskId: item.taskId,
+                });
                 flushed += 1;
             }
             if (outbox.items.length === 0) {
@@ -1051,6 +1078,9 @@ export function apply(ctx, config = {}) {
             result: '',
             error: null,
             pending: 0,
+            // 主任务是否仍欠 omni 一个最终结果；与当前会话的 pendingToolCalls 解耦，
+            // 这样 session.created 清掉旧 tool_call_id 后仍能继续提醒/兜底交付。
+            awaitingReply: false,
             childId: null,
             childName: null,
             activation: null,
@@ -1123,67 +1153,162 @@ export function apply(ctx, config = {}) {
         }
         return callIds.length;
     };
-    const deliverMainResult = (text) => {
-        const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
-        if (!entry || entry.kind !== 'main' || entry.status !== 'running')
+    /** 当前会话仍然有效的 pending tool_call id（旧会话的 id 服务端已不认，不能再回 tool_result）。 */
+    const currentPendingCallIds = (entry) => {
+        if (!entry || !Array.isArray(entry.pendingToolCalls))
+            return [];
+        return [
+            ...new Set(entry.pendingToolCalls
+                .filter((call) => call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen))
+                .map((call) => call.toolCallId)
+                .filter((id) => typeof id === 'string' && id !== '')),
+        ];
+    };
+    const removePendingCallIds = (entry, callIds) => {
+        if (!entry || !Array.isArray(entry.pendingToolCalls) || callIds.length === 0)
+            return;
+        const remove = new Set(callIds);
+        entry.pendingToolCalls = entry.pendingToolCalls.filter((call) => !call || !remove.has(call.toolCallId));
+    };
+    const clearPendingToolCalls = (entry) => {
+        if (entry && Array.isArray(entry.pendingToolCalls))
+            entry.pendingToolCalls = [];
+    };
+    /** 只有 MiniCpmClient 明确返回 true 才算发出；未确认的发送一律交给 outbox 重试。 */
+    const trySendToolResult = (callId, content) => {
+        if (client === null || typeof client.sendToolResult !== 'function')
             return false;
-        // omni 未连接（或纯语音会话无法发 standalone）：结果进 MQ 并立即把任务收尾（清 pendingToolCalls、
-        // 标 done），否则 turn-stopping 会一直看到 running+pending 而重复提醒/兜底、把同一文本反复入队。
-        // 真正发出去由重连后的 flush 完成（flush 会再写一次同样的收尾，并补 push transcript）。
-        if (client === null || state.connected !== true || client.fcDuplex !== true) {
-            enqueueOutboxReply(entry, text);
-            entry.status = 'done';
-            entry.result = text;
-            entry.progress = '';
-            entry.error = null;
-            entry.pending = 0;
-            entry.finishedAt = Date.now();
-            if (Array.isArray(entry.pendingToolCalls))
-                entry.pendingToolCalls = [];
-            clearReplyFallback(entry.id);
-            entry.replyReminderKey = '';
-            entry.replyReminderCount = 0;
-            scheduleHistoryWrite();
-            return true;
+        try {
+            return client.sendToolResult(callId, content) === true;
         }
+        catch {
+            return false;
+        }
+    };
+    const trySendStandalone = (text) => {
+        if (client === null || typeof client.sendStandalone !== 'function')
+            return false;
+        try {
+            return client.sendStandalone(text) === true;
+        }
+        catch {
+            return false;
+        }
+    };
+    /** 任务所属主 agent 仍存活才允许把旧调用视为有效等待；get 缺失时用同 id 的 list 回退兼容旧 DSH。 */
+    const taskMainAgent = (entry) => {
+        if (!entry)
+            return null;
+        if (typeof entry.agentId === 'string' && entry.agentId !== '' && typeof ctx.agents?.get === 'function') {
+            const exact = ctx.agents.get(entry.agentId);
+            if (exact !== undefined && exact !== null)
+                return exact;
+        }
+        const fallback = bridge.pickMainAgent(activeSessionId);
+        if (!fallback)
+            return null;
+        if (typeof entry.agentId === 'string' && entry.agentId !== '' && fallback.id !== entry.agentId)
+            return null;
+        return fallback;
+    };
+    const completeMainTask = (entry, text) => {
         entry.status = 'done';
         entry.result = text;
         entry.progress = '';
         entry.error = null;
         entry.pending = 0;
         entry.finishedAt = Date.now();
+        entry.awaitingReply = false;
         clearReplyFallback(entry.id);
         entry.replyReminderKey = '';
         entry.replyReminderCount = 0;
-        // 结果通过 delegate_task 的 tool_result 回到 omni：每个仍挂起的当前会话主任务 tool call 各回一次，
-        // 保留末尾 `[task_id: …]` 约定。旧会话（sessionGen 不同）的 tool call 已失效，改用 standalone。
-        const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
-        const callIds = [
-            ...new Set(pending
-                .filter((call) => call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen))
-                .map((call) => call.toolCallId)
-                .filter((id) => typeof id === 'string' && id !== '')),
-        ];
-        for (const callId of callIds) {
-            try {
-                client?.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`);
-            }
-            catch {
-                /* 忽略 */
-            }
-        }
-        if (callIds.length === 0) {
-            try {
-                client?.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`);
-            }
-            catch {
-                /* 忽略 */
-            }
-        }
-        dropQueuedReply(entry.id, text);
-        push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+        clearPendingToolCalls(entry);
+    };
+    const queueTaskResult = (entry, text, outcome = 'result') => {
+        const { item, added } = enqueueOutboxReply(entry, text, { outcome });
+        if (entry.status === 'running')
+            entry.awaitingReply = true;
+        clearReplyFallback(entry.id);
         scheduleHistoryWrite();
-        return true;
+        if (state.connected)
+            scheduleOutboxFlush();
+        return {
+            delivered: false,
+            queued: true,
+            task_id: entry.id,
+            item_id: item.id,
+            position: outbox.items.indexOf(item) + 1,
+            deduped: !added,
+        };
+    };
+    /**
+     * 主任务结果交付：优先回给当前会话所有仍有效的 pending tool_call；没有可用调用时回退 standalone；
+     * 任何发送未被确认（socket 未就绪、fc_duplex=false、断开）都不清 pending、不标 done，而是退回 outbox。
+     */
+    const deliverMainResultText = (entry, text) => {
+        const callIds = currentPendingCallIds(entry);
+        if (callIds.length > 0) {
+            const sentIds = callIds.filter((callId) => trySendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`));
+            removePendingCallIds(entry, sentIds);
+            if (sentIds.length === callIds.length) {
+                if (entry.status === 'running')
+                    completeMainTask(entry, text);
+                else
+                    clearPendingToolCalls(entry);
+                dropQueuedReply(entry.id, text);
+                push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+                scheduleHistoryWrite();
+                return { delivered: true, via: 'tool_result', tool_calls: sentIds.length };
+            }
+            return queueTaskResult(entry, text, 'result');
+        }
+        if (trySendStandalone(`【后台任务结果 ${entry.id}】\n${text}`)) {
+            if (entry.status === 'running')
+                completeMainTask(entry, text);
+            else
+                clearPendingToolCalls(entry);
+            dropQueuedReply(entry.id, text);
+            push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
+            scheduleHistoryWrite();
+            return { delivered: true, via: 'standalone_append' };
+        }
+        return queueTaskResult(entry, text, 'result');
+    };
+    /**
+     * 失败交付：给该任务所有仍有效的 pending tool_call 都回失败，再清空并标 error。
+     * 某个调用发送未确认时保留它并退回 outbox，避免“任务已 error 但 Omni 永远收不到结果”。
+     */
+    const sendFailureResult = (entry, message, currentToolCallId) => {
+        const failureText = `任务失败：${message}`;
+        const recipients = [
+            ...new Set([...currentPendingCallIds(entry), typeof currentToolCallId === 'string' ? currentToolCallId : '']),
+        ].filter((id) => id !== '');
+        const sentIds = recipients.filter((callId) => trySendToolResult(callId, failureText));
+        removePendingCallIds(entry, sentIds);
+        const failed = recipients.length - sentIds.length;
+        entry.error = message;
+        entry.status = 'error';
+        entry.finishedAt = entry.finishedAt || Date.now();
+        if (failed === 0) {
+            entry.awaitingReply = false;
+            entry.pending = 0;
+            clearPendingToolCalls(entry);
+            clearReplyFallback(entry.id);
+            entry.replyReminderKey = '';
+            entry.replyReminderCount = 0;
+            push({ role: 'error', text: message, ts: Date.now(), taskId: entry.id });
+            scheduleHistoryWrite();
+            return { delivered: true, failed_sends: 0 };
+        }
+        const queued = queueTaskResult(entry, failureText, 'error');
+        return { ...queued, failed_sends: failed };
+    };
+    const deliverMainResult = (text) => {
+        const entry = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+        if (!entry || entry.kind !== 'main' || entry.status !== 'running')
+            return false;
+        const delivery = deliverMainResultText(entry, text);
+        return delivery.delivered === true || delivery.queued === true;
     };
     // 主 agent 回合结束（turn-stopping）时：如果 omni 还在等这个任务的回复（pendingToolCalls 非空），
     // 不自动把 assistant 文本当结果发出去，而是提醒主 agent 调用 omni_reply 工具；最多提醒 2 次，
@@ -1198,22 +1323,31 @@ export function apply(ctx, config = {}) {
         const pending = Array.isArray(entry.pendingToolCalls)
             ? entry.pendingToolCalls.filter((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen))
             : [];
-        if (pending.length === 0)
+        // awaitingReply 让 session.created 清掉旧 tool_call_id 后，提醒/兜底仍能继续工作；
+        // 旧调用失效后最终结果会走 standalone / outbox。
+        if (pending.length === 0 && entry.awaitingReply !== true)
             return;
+        if (pending.length > 0)
+            entry.awaitingReply = true;
         const trimmed = typeof text === 'string' ? text.trim() : '';
         if (trimmed !== '')
             entry.lastAssistantText = trimmed;
-        const batchKey = pending
-            .map((call) => (call && call.toolCallId) || '')
-            .sort()
-            .join(',');
+        const batchKey = pending.length > 0
+            ? pending
+                .map((call) => (call && call.toolCallId) || '')
+                .sort()
+                .join(',')
+            : 'awaiting-reply';
         if (entry.replyReminderKey !== batchKey) {
             entry.replyReminderKey = batchKey;
             entry.replyReminderCount = 0;
         }
         if ((entry.replyReminderCount || 0) < 2) {
             entry.replyReminderCount = (entry.replyReminderCount || 0) + 1;
-            const agent = mainWatch?.agent;
+            const agent = mainWatch?.agent ||
+                taskMainAgent(entry) ||
+                (entry.agentId && typeof ctx.agents?.get === 'function' ? ctx.agents.get(entry.agentId) : undefined) ||
+                bridge.pickMainAgent(activeSessionId);
             if (agent) {
                 try {
                     bridge.steerNow(agent, `【omni 正在等待回复】请调用 omni_reply 工具把任务 ${entry.id} 的最终结果回复给 omni；你在这里的普通文字回复 omni 看不到。`, { taskId: entry.id, mode: 'main' });
@@ -1231,10 +1365,10 @@ export function apply(ctx, config = {}) {
             const current = state.tasks.find((t) => t.id === entry.id);
             if (!current || current.kind !== 'main' || current.status !== 'running')
                 return;
-            const stillPending = Array.isArray(current.pendingToolCalls)
-                ? current.pendingToolCalls.filter((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen))
-                : [];
-            if (stillPending.length === 0)
+            if (outbox.items.some((item) => item.taskId === entry.id))
+                return;
+            const stillPending = currentPendingCallIds(current);
+            if (stillPending.length === 0 && current.awaitingReply !== true)
                 return;
             deliverMainResult(current.lastAssistantText || '（主 agent 没有调用 omni_reply 工具，未提供可回复的结果）');
         }, 8000);
@@ -1305,83 +1439,27 @@ export function apply(ctx, config = {}) {
         if ((entry.status === 'done' || entry.status === 'error') && entry.result === text) {
             return { ok: false, task_id: entry.id, error: '该任务已回复过相同内容，未重复发送' };
         }
-        // omni 未连接：把回复放进 MQ（相同 taskId+text 去重），任务保持 running/pending，重连后按序发出。
-        if (client === null || state.connected !== true) {
-            const { item, added } = enqueueOutboxReply(entry, text);
+        // 首次回复回给当前会话所有有效 pending 调用；旧调用失效/纯语音/断线时回退 standalone 或 outbox。
+        // 只有发送被确认才算 delivered；未确认时任务保持运行并保留 pending，等重连后由 outbox 补发。
+        const delivery = deliverMainResultText(entry, text);
+        if (delivery.delivered === true) {
             return {
                 ok: true,
-                queued: true,
                 task_id: entry.id,
-                item_id: item.id,
-                position: outbox.items.indexOf(item) + 1,
-                deduped: !added,
+                delivered: true,
+                via: delivery.via,
+                ...(delivery.via === 'tool_result' ? { tool_calls: delivery.tool_calls } : {}),
             };
         }
-        const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
-        const callIds = [
-            ...new Set(pending
-                .filter((call) => call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen))
-                .map((call) => call.toolCallId)
-                .filter((id) => typeof id === 'string' && id !== '')),
-        ];
-        if (callIds.length > 0) {
-            // 首次回复：作为 delegate_task 的 tool_result 送回 omni（每个挂起调用各一次），并完成任务。
-            entry.status = 'done';
-            entry.result = text;
-            entry.progress = '';
-            entry.error = null;
-            entry.pending = 0;
-            entry.finishedAt = Date.now();
-            clearReplyFallback(entry.id);
-            entry.replyReminderKey = '';
-            entry.replyReminderCount = 0;
-            for (const callId of callIds) {
-                try {
-                    client.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`);
-                }
-                catch {
-                    /* 忽略 */
-                }
-            }
-            dropQueuedReply(entry.id, text);
-            push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
-            scheduleHistoryWrite();
-            return { ok: true, task_id: entry.id, delivered: true, via: 'tool_result', tool_calls: callIds.length };
-        }
-        // 挂起调用来自旧会话（sessionGen 不同）或已丢失：不重复 sendToolResult。
-        // 纯语音会话（fc_duplex=false）发不了 standalone → 入队，等下次 tools 会话再发。
-        if (client.fcDuplex !== true) {
-            const { item, added } = enqueueOutboxReply(entry, text);
-            return {
-                ok: true,
-                queued: true,
-                task_id: entry.id,
-                item_id: item.id,
-                position: outbox.items.indexOf(item) + 1,
-                deduped: !added,
-            };
-        }
-        if (entry.status === 'running') {
-            entry.status = 'done';
-            entry.result = text;
-            entry.progress = '';
-            entry.error = null;
-            entry.pending = 0;
-            entry.finishedAt = Date.now();
-            clearReplyFallback(entry.id);
-            entry.replyReminderKey = '';
-            entry.replyReminderCount = 0;
-        }
-        try {
-            client.sendStandalone(`【后台任务结果 ${entry.id}】\n${text}`);
-        }
-        catch {
-            /* 忽略 */
-        }
-        dropQueuedReply(entry.id, text);
-        push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
-        scheduleHistoryWrite();
-        return { ok: true, task_id: entry.id, delivered: true, via: 'standalone_append' };
+        return {
+            ok: true,
+            queued: true,
+            delivered: false,
+            task_id: entry.id,
+            item_id: delivery.item_id,
+            position: delivery.position,
+            deduped: delivery.deduped,
+        };
     };
     // 生成“用户原话（ASR）”上下文并附在委派送达文本末尾。原始 task/amendments 不变；
     // speechThrough 是独立的送达游标，任务追加时只带新增的用户原话，避免重复/无界膨胀。
@@ -1416,6 +1494,7 @@ export function apply(ctx, config = {}) {
         entry.progress = '';
         entry.pending = 0;
         entry.error = null;
+        entry.awaitingReply = false;
         clearReplyFallback(entry.id);
         entry.replyReminderKey = '';
         entry.replyReminderCount = 0;
@@ -1550,43 +1629,75 @@ export function apply(ctx, config = {}) {
                     }
                 }
             }
-            // 重复委派（与当前任务或已有追加条件完全一致）不再 steer 主 agent，也不新增任务 transcript。
-            // 如果当前会话已有还在等待的 tool call，立即回一条「处理中」ack 结束这次重复调用；
-            // 否则把本次调用登记为 pending，让最终结果能回到当前会话。首个调用继续等最终结果。
+            // 重复委派：只有当前会话确有“已实际 steer 且所属主 agent 仍存活”的 pending 调用时，
+            // 才能回「处理中」ack；否则绝不只是登记 pending 就假装成功：主任务重新 steer，
+            // 无可用 agent 时明确回失败 tool_result。
             const duplicate = !created && entry.status === 'running' && taskMatchesMessage(entry, message);
             if (duplicate) {
-                const canAck = client !== null &&
-                    typeof client.sendToolResult === 'function' &&
-                    typeof ev.toolCallId === 'string' &&
-                    ev.toolCallId !== '';
+                const callId = typeof ev.toolCallId === 'string' ? ev.toolCallId : '';
+                const hasSteeredPending = (target) => Array.isArray(target.pendingToolCalls) &&
+                    target.pendingToolCalls.some((call) => call && call.steered === true && (call.sessionGen === undefined || call.sessionGen === sessionGen));
                 if (entry.kind === 'main') {
-                    const allPending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls : [];
-                    const hasCurrentPending = allPending.some((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen));
-                    if (hasCurrentPending) {
-                        if (canAck) {
-                            try {
-                                client.sendToolResult(ev.toolCallId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。');
-                            }
-                            catch {
-                                /* 忽略 */
-                            }
+                    const mainAgent = taskMainAgent(entry);
+                    if (hasSteeredPending(entry) && mainAgent) {
+                        if (callId !== '' &&
+                            trySendToolResult(callId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。')) {
+                            return;
+                        }
+                        // ack 未确认：这次调用仍要等最终结果，挂到已实际运行的任务上（不宣称处理中）。
+                        if (callId !== '') {
+                            if (!Array.isArray(entry.pendingToolCalls))
+                                entry.pendingToolCalls = [];
+                            entry.pendingToolCalls.push({ toolCallId: callId, ts: Date.now(), sessionGen, steered: true });
+                            entry.awaitingReply = true;
+                            scheduleHistoryWrite();
                         }
                         return;
                     }
+                    if (!mainAgent) {
+                        sendFailureResult(entry, '当前主 agent 已不在线，无法继续该任务', callId);
+                        return;
+                    }
+                    // 当前会话没有有效 pending：真正把这条重复需求重新 steer 给仍存活的主 agent。
+                    entry.status = 'running';
+                    entry.finishedAt = null;
+                    entry.error = null;
+                    entry.progress = '';
+                    entry.agentId = mainAgent.id;
+                    ensureMainWatch(mainAgent);
+                    clearReplyFallback(entry.id);
+                    entry.replyReminderKey = '';
+                    entry.replyReminderCount = 0;
                     if (!Array.isArray(entry.pendingToolCalls))
                         entry.pendingToolCalls = [];
-                    entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
+                    const call = { toolCallId: callId, ts: Date.now(), sessionGen, steered: false };
+                    if (callId !== '')
+                        entry.pendingToolCalls.push(call);
+                    const speech = buildDelegateDelivery(entry, message);
+                    bridge.steerNow(mainAgent, speech.text, { taskId: entry.id, mode: 'main' });
+                    if (callId !== '')
+                        call.steered = true;
+                    entry.awaitingReply = true;
+                    commitDelegateSpeech(entry, speech.throughTs);
                     scheduleHistoryWrite();
                     return;
                 }
                 if (entry.kind === 'standalone') {
-                    if (canAck) {
-                        try {
-                            client.sendToolResult(ev.toolCallId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。');
+                    if (hasSteeredPending(entry) && (entry.pending || 0) > 0) {
+                        if (callId !== '' &&
+                            trySendToolResult(callId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。')) {
+                            return;
                         }
-                        catch {
-                            /* 忽略 */
+                        if (callId !== '') {
+                            if (!Array.isArray(entry.pendingToolCalls))
+                                entry.pendingToolCalls = [];
+                            entry.pendingToolCalls.push({ toolCallId: callId, ts: Date.now(), sessionGen, steered: true });
+                            scheduleHistoryWrite();
                         }
+                        return;
+                    }
+                    if (callId !== '') {
+                        trySendToolResult(callId, '该任务仍在后台处理中，但当前会话没有可用的等待调用；结果会在完成后另行通知，请勿重复派发。');
                     }
                     return;
                 }
@@ -1628,9 +1739,12 @@ export function apply(ctx, config = {}) {
                 entry.replyReminderCount = 0;
                 if (!Array.isArray(entry.pendingToolCalls))
                     entry.pendingToolCalls = [];
-                entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
+                const mainCall = { toolCallId: ev.toolCallId, ts: Date.now(), sessionGen, steered: false };
+                entry.pendingToolCalls.push(mainCall);
                 const speech = buildDelegateDelivery(entry, message);
                 bridge.steerNow(mainAgent, speech.text, { taskId: entry.id, mode: 'main' });
+                mainCall.steered = true;
+                entry.awaitingReply = true;
                 commitDelegateSpeech(entry, speech.throughTs);
                 scheduleHistoryWrite();
                 return;
@@ -1649,7 +1763,8 @@ export function apply(ctx, config = {}) {
             });
             if (!Array.isArray(entry.pendingToolCalls))
                 entry.pendingToolCalls = [];
-            entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
+            const standaloneCall = { toolCallId: ev.toolCallId, ts: Date.now(), sessionGen, steered: false };
+            entry.pendingToolCalls.push(standaloneCall);
             const onProgress = (p) => {
                 if (!p)
                     return;
@@ -1691,6 +1806,7 @@ export function apply(ctx, config = {}) {
                 entry.childId = run.childId;
                 entry.childName = run.name;
                 entry.activation = run;
+                standaloneCall.steered = true;
                 commitDelegateSpeech(entry, speech.throughTs);
                 const result = await run.result;
                 if (entry.status === 'canceled')
@@ -1717,6 +1833,7 @@ export function apply(ctx, config = {}) {
                 await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: omniStandaloneText(entry, speech.text) }], { signal: controller.signal });
                 if (entry.status === 'canceled')
                     return;
+                standaloneCall.steered = true;
                 commitDelegateSpeech(entry, speech.throughTs);
                 waiter.watchIdle();
                 const text = await waiter.done;
@@ -1740,33 +1857,70 @@ export function apply(ctx, config = {}) {
                 dropPendingToolCall(entry, ev.toolCallId);
                 return;
             }
-            if (failure !== null) {
-                entry.error = String(failure?.message ?? failure);
-                if (entry.pending === 0) {
-                    entry.status = 'error';
-                    entry.finishedAt = Date.now();
-                }
-            }
-            else if (entry.pending === 0) {
-                entry.status = 'done';
-                entry.result = resultText;
-                entry.progress = '';
-                entry.finishedAt = Date.now();
-            }
         }
         if (failure !== null) {
             const msg = String(failure?.message ?? failure);
-            // 主任务在 steer 失败时已登记过这个 tool call，先摘掉，避免之后结果再回一次造成重复。
-            dropPendingToolCall(entry, ev.toolCallId);
-            client?.sendToolResult(ev.toolCallId, `任务失败：${msg}`);
-            push({ role: 'error', text: msg, ts: Date.now(), taskId: entry?.id });
+            if (entry === null) {
+                if (typeof ev.toolCallId === 'string' && ev.toolCallId !== '') {
+                    trySendToolResult(ev.toolCallId, `任务失败：${msg}`);
+                }
+                push({ role: 'error', text: msg, ts: Date.now() });
+                return;
+            }
+            // 给该任务所有仍有效的 pending 调用发失败结果并标 error；发送未确认时保留 pending 并退回 outbox。
+            sendFailureResult(entry, msg, ev.toolCallId);
+            return;
         }
-        else {
-            dropPendingToolCall(entry, ev.toolCallId);
-            const suffix = entry !== null ? `\n\n[task_id: ${entry.id}]` : '';
-            client?.sendToolResult(ev.toolCallId, (resultText || '(无返回文本)') + suffix);
-            push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now(), taskId: entry?.id });
+        if (entry === null) {
+            if (typeof ev.toolCallId === 'string' && ev.toolCallId !== '') {
+                trySendToolResult(ev.toolCallId, resultText || '(无返回文本)');
+            }
+            push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now() });
+            return;
         }
+        // 独立任务：只给本次调用回结果；如果该调用已被其它失败路径终止（已收到最终结果），不重复回执。
+        const callStillPending = Array.isArray(entry.pendingToolCalls) &&
+            entry.pendingToolCalls.some((call) => call &&
+                call.toolCallId === ev.toolCallId &&
+                (call.sessionGen === undefined || call.sessionGen === sessionGen));
+        if (!callStillPending) {
+            // 该调用已被 session.created 清掉（旧 tool_call_id 失效），但任务仍在运行且结果已就绪：
+            // 不能静默丢弃；没有其它在途执行时走主结果交付（standalone → outbox），否则只推本次结果。
+            if (entry.status !== 'running')
+                return;
+            const detachedBody = resultText || '(无返回文本)';
+            if (entry.pending === 0) {
+                deliverMainResultText(entry, detachedBody);
+                return;
+            }
+            if (trySendStandalone(`【后台任务结果 ${entry.id}】\n${detachedBody}`)) {
+                push({ role: 'agent', text: detachedBody, ts: Date.now(), taskId: entry.id });
+                scheduleHistoryWrite();
+                return;
+            }
+            queueTaskResult(entry, detachedBody, 'result');
+            return;
+        }
+        const resultBody = resultText || '(无返回文本)';
+        if (!trySendToolResult(ev.toolCallId, `${resultBody}\n\n[task_id: ${entry.id}]`)) {
+            // 发送未确认：不标 done、不清 pending，交给 outbox 重试。
+            queueTaskResult(entry, resultBody, 'result');
+            return;
+        }
+        dropPendingToolCall(entry, ev.toolCallId);
+        if (entry.pending === 0 && entry.status === 'running') {
+            entry.status = 'done';
+            entry.result = resultBody;
+            entry.progress = '';
+            entry.error = null;
+            entry.finishedAt = Date.now();
+            entry.awaitingReply = false;
+            clearReplyFallback(entry.id);
+            entry.replyReminderKey = '';
+            entry.replyReminderCount = 0;
+        }
+        push({ role: 'agent', text: resultBody, ts: Date.now(), taskId: entry.id });
+        scheduleHistoryWrite();
     };
     const onEvent = async (ev) => {
         if (ev.type === 'context.usage') {
@@ -1820,8 +1974,12 @@ export function apply(ctx, config = {}) {
             state.connected = true;
             state.status = 'listening';
             sessionGen += 1;
-            // 旧连接上的 tool call id 已失效；丢掉它们，后续结果走 standalone。
+            // 旧连接上的 tool call id 已失效；丢掉它们，但保留“任务仍欠 omni 一个回复”的标志，
+            // 这样仍 running 的任务不会变成无 pending 的静默状态：后续 turn-stopping/兜底仍会提醒并交付。
             for (const task of state.tasks) {
+                const hadPending = Array.isArray(task.pendingToolCalls) && task.pendingToolCalls.length > 0;
+                if (task.kind === 'main' && task.status === 'running' && (hadPending || task.awaitingReply === true))
+                    task.awaitingReply = true;
                 if (Array.isArray(task.pendingToolCalls))
                     task.pendingToolCalls = [];
             }
@@ -2175,6 +2333,7 @@ export function apply(ctx, config = {}) {
                 canceledAt: typeof t.canceledAt === 'number' ? t.canceledAt : null,
                 cancelRequest: typeof t.cancelRequest === 'string' ? t.cancelRequest.slice(0, 120) : '',
                 pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls.length : 0,
+                awaitingReply: t.awaitingReply === true,
             })),
             lastError: state.lastError,
             audioUnits,

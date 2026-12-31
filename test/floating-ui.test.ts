@@ -5,8 +5,8 @@
  * 不能在 Node / Vitest 里直接 import 执行。因此这里不挂载 React，只用 TypeScript 编译器 API
  * 解析源码，对以下契约做语义断言：
  *
- *   - 插件通过 DSH 的 `shell.overlay` slot 注册浮动窗口，不再注册 sidebar 的 tab/body/title；
- *   - 存在浮动组件、orb 启动器与折叠（collapsed）状态；
+ *   - 插件通过 DSH 的 `shell.overlay` slot 注册浮动窗口，并另外注册右侧边栏 tab/body/title 作为第二种展示模式；
+ *   - 存在浮动组件、orb 启动器与折叠（collapsed / compact）状态；
  *   - 摄像头 / 屏幕共享控件在浮动层的 orb 控件区，而不再留在旧的底部通话栏；
  *   - 消息详情与设置是两张独立卡片；已有用户默认关闭，首次进入自动展开并打开设置；
  *     且不再作为顶层 tab 渲染；
@@ -428,34 +428,6 @@ function targetFunctionOfCall(call: ts.CallExpression): FunctionLikeNode | undef
 }
 
 // ---------------------------------------------------------------------------
-// 旧 sidebar tab 引用检测。
-// ---------------------------------------------------------------------------
-
-const FORBIDDEN_LEGACY_NAMES = ['sidebarRightTabs', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title'];
-
-function findForbiddenLegacyReferences(): string[] {
-  const hits: string[] = [];
-  walk(sourceFile, (node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      for (const name of FORBIDDEN_LEGACY_NAMES) {
-        if (node.text.includes(name)) hits.push(`string "${node.text}"`);
-      }
-      return;
-    }
-    if (ts.isIdentifier(node)) {
-      if (FORBIDDEN_LEGACY_NAMES.includes(node.text)) hits.push(`identifier ${node.text}`);
-      return;
-    }
-    if (ts.isPropertyAccessExpression(node)) {
-      if (FORBIDDEN_LEGACY_NAMES.some((name) => node.name.text === name)) {
-        hits.push(`property access .${node.name.text}`);
-      }
-    }
-  });
-  return hits;
-}
-
-// ---------------------------------------------------------------------------
 // 设置卡片契约的轻量 AST 读取（详细顺序断言见 test/settings-layout.test.ts）。
 // ---------------------------------------------------------------------------
 
@@ -542,16 +514,7 @@ describe('浮动窗口注册（shell.overlay）', () => {
     expect(overlay.name).toMatch(/Float|Overlay|Launcher/i);
   });
 
-  it('不再注册旧 sidebar 的 tab / body / title slot，也不再引用 sidebarRightTabs', () => {
-    expect(findForbiddenLegacyReferences(), '源码中不应再残留 sidebarRightTabs / sidebar.right.pane.tab*').toEqual([]);
-
-    const legacySlots = slotRegistrations.filter(
-      (entry) => entry.slotName !== undefined && /sidebar|sidebarRightTabs/i.test(entry.slotName),
-    );
-    expect(legacySlots.map((entry) => entry.slotName)).toEqual([]);
-  });
-
-  it('插件 inject 列表包含 slots，且不再声明 sidebarRightTabs', () => {
+  it('插件 inject 列表包含 slots 和右侧边栏服务', () => {
     const injectArrays: ts.ArrayLiteralExpression[] = [];
     walk(sourceFile, (node) => {
       if (!ts.isPropertyAssignment(node) || propertyNameText(node.name) !== 'inject') return;
@@ -568,8 +531,8 @@ describe('浮动窗口注册（shell.overlay）', () => {
     );
 
     expect(injectStrings).toContain('slots');
-    expect(injectStrings).not.toContain('sidebarRightTabs');
-    expect(injectStrings.some((name) => /sidebar\.right\.pane\.tab/.test(name))).toBe(false);
+    expect(injectStrings).toContain('sidebarRight');
+    expect(injectStrings).toContain('sidebarRightTabs');
   });
 });
 
@@ -814,8 +777,8 @@ describe('上下文用量位于玻璃球通话主页面', () => {
     expect(contextIndex, '上下文用量应位于 bottomBar（结束通话按钮）之前').toBeLessThan(bottomIndex);
 
     // 收起态不渲染，避免在小浮窗里撑开空间。
-    expect(children[contextIndex].getText(sourceFile), '上下文用量只能在展开态渲染').toMatch(
-      /!\s*collapsed\s*\?\s*contextMeter\s*:\s*null/,
+    expect(children[contextIndex].getText(sourceFile), '上下文用量只能在浮动展开态渲染').toMatch(
+      /!\s*compact\s*\?\s*contextMeter\s*:\s*null/,
     );
   });
 

@@ -47,6 +47,7 @@ function captureSend(client: MiniCpmClient): any[] {
   const sent: any[] = [];
   client.send = vi.fn((frame: any) => {
     sent.push(frame);
+    return true;
   });
   return sent;
 }
@@ -433,7 +434,7 @@ describe('outbound frames', () => {
   it('sendToolResult sends the tool_call_id/content shape only to an open socket', () => {
     const { client } = makeClient();
     const ws = attachWs(client);
-    client.sendToolResult('call-9', 'result body');
+    expect(client.sendToolResult('call-9', 'result body')).toBe(true);
 
     expect(ws.send).toHaveBeenCalledTimes(1);
     expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
@@ -443,8 +444,16 @@ describe('outbound frames', () => {
     });
 
     client.ws = { readyState: 0, send: vi.fn() };
-    client.sendToolResult('call-10', 'ignored');
+    expect(client.sendToolResult('call-10', 'ignored')).toBe(false);
     expect(client.ws.send).not.toHaveBeenCalled();
+
+    client.ws = {
+      readyState: 1,
+      send: vi.fn(() => {
+        throw new Error('socket broken');
+      }),
+    };
+    expect(client.sendToolResult('call-11', 'failed')).toBe(false);
   });
 
   it('sendStandalone only sends on fc_duplex sessions and increments event ids', () => {
@@ -452,18 +461,22 @@ describe('outbound frames', () => {
     const ws = attachWs(client);
 
     client.fcDuplex = false;
-    client.sendStandalone('hello');
+    expect(client.sendStandalone('hello')).toBe(false);
     expect(ws.send).not.toHaveBeenCalled();
     expect(client.standaloneSeq).toBe(0);
 
     client.fcDuplex = true;
-    client.sendStandalone('hello');
-    client.sendStandalone('world');
+    expect(client.sendStandalone('hello')).toBe(true);
+    expect(client.sendStandalone('world')).toBe(true);
 
     expect(ws.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
       { type: 'input.standalone_event', content: 'hello', event_id: 'typed-1' },
       { type: 'input.standalone_event', content: 'world', event_id: 'typed-2' },
     ]);
+
+    client.ws = { readyState: 0, send: vi.fn() };
+    expect(client.sendStandalone('not-ready')).toBe(false);
+    expect(client.standaloneSeq).toBe(2);
   });
 
   it('close sends session.close, closes the socket, and is idempotent', () => {

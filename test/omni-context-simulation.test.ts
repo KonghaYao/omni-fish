@@ -89,6 +89,8 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     closed = false;
     toolResults: Array<{ toolCallId: string; content: string }> = [];
     standalones: string[] = [];
+    failToolResults = false;
+    failStandalone = false;
 
     constructor(options: any = {}) {
       this.options = options;
@@ -108,11 +110,15 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     }
 
     sendToolResult(toolCallId: string, content: string) {
+      if (this.failToolResults) return false;
       this.toolResults.push({ toolCallId, content });
+      return true;
     }
 
     sendStandalone(text: string) {
+      if (this.failStandalone) return false;
       this.standalones.push(text);
+      return true;
     }
 
     send() {}
@@ -596,7 +602,7 @@ describe('虚拟 Omni 会话与长时模拟', () => {
     expect(segments[0]).not.toContain(MEMORY_HANDOFF_PROMPT);
   });
 
-  it('当前会话有挂起调用时，重复 delegate_task 立即 ack，不增长 pending / transcript；新会话清理旧 pending', async () => {
+  it('重复 delegate_task 只在当前会话有有效 pending 时 ack；session.created 清掉旧调用后重新 steer，不静默挂起', async () => {
     boot();
     const agent = installMainAgent('session-dup');
     const client = await startSession({ sessionId: 'session-dup' });
@@ -627,13 +633,14 @@ describe('虚拟 Omni 会话与长时模拟', () => {
     client.onSession({ type: 'created', frame: {} });
     const cleared = await statusOf();
     expect(cleared.tasks[0].pendingToolCalls).toBe(0);
+    expect(cleared.tasks[0].awaitingReply).toBe(true);
 
-    // 新会话里再次收到同一个任务时，只为当前会话登记一次等待调用：
-    // 不重新 steer，不新增 transcript；后续重复调用才会立即 ack。
+    // 新会话里再次收到同一个任务时，没有当前会话的有效 pending：
+    // 必须真正重新 steer 并登记新的等待调用，不能只登记 pending 就宣称处理中。
     await emitDelegate(client, 'call-4', '查一下今天的仓库状态');
     const rearmed = await statusOf();
     expect(rearmed.tasks[0].pendingToolCalls).toBe(1);
-    expect(agent.steer).toHaveBeenCalledTimes(1);
+    expect(agent.steer).toHaveBeenCalledTimes(2);
     expect(rearmed.transcript.filter((row) => row.role === 'tool')).toHaveLength(1);
     expect(rearmed.transcript.filter((row) => row.role === 'task')).toHaveLength(1);
     expect(client.toolResults).toHaveLength(2);
@@ -641,6 +648,7 @@ describe('虚拟 Omni 会话与长时模拟', () => {
     client.onSession({ type: 'created', frame: {} });
     const clearedAgain = await statusOf();
     expect(clearedAgain.tasks[0].pendingToolCalls).toBe(0);
+    expect(clearedAgain.tasks[0].awaitingReply).toBe(true);
   });
 
   it('30 个周期长时模拟：原始历史不累积进上下文，任务清单受限，pending 不增长且随新会话清空', async () => {
@@ -693,9 +701,12 @@ describe('虚拟 Omni 会话与长时模拟', () => {
       expect(taskBody.length).toBeLessThanOrEqual(MEMORY_TASK_LIST_MAX_CHARS);
       expect(taskListLines(taskBody)).toBeLessThanOrEqual(MEMORY_TASK_LIST_MAX_ITEMS);
 
-      // 每轮新连接都会清掉上一轮遗留的 pending。
+      // 每轮新连接都会清掉上一轮遗留的 pending，但保留 awaitingReply 欠回复标志。
       const afterSession = await statusOf();
-      for (const task of afterSession.tasks) expect(task.pendingToolCalls).toBe(0);
+      for (const task of afterSession.tasks) {
+        expect(task.pendingToolCalls).toBe(0);
+        if (task.status === 'running') expect(task.awaitingReply).toBe(true);
+      }
 
       const marker = `原始对话第${cycle}轮-不得进入下一会话`;
       spokenMarkers.push(marker);
@@ -713,9 +724,11 @@ describe('虚拟 Omni 会话与长时模拟', () => {
       expect(afterDelegates.transcript.filter((row) => row.role === 'task')).toHaveLength(1);
       expect(client.toolResults).toHaveLength(2);
       expect(client.toolResults.every((result) => result.content.includes('已在后台处理中'))).toBe(true);
+      // 每轮首条重复调用都因没有有效 pending 而重新 steer；后两条才因已有有效 pending 被 ack。
     }
 
-    expect(agent.steer).toHaveBeenCalledTimes(1);
+    // 每个周期首条 delegate 都需要重新 steer；后续两条重复调用由当前会话 pending 直接 ack。
+    expect(agent.steer).toHaveBeenCalledTimes(30);
     expect(spokenMarkers).toHaveLength(30);
 
     // 最后一轮原始对话已经写进 transcript，但新会话的上下文里仍然看不到它。

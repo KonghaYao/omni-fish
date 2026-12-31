@@ -185,15 +185,20 @@ export class MiniCpmClient {
     });
   }
 
-  send(obj) {
-    if (this.ws !== null && this.ws.readyState === 1) {
+  /** 返回是否真的写入了已打开的 WebSocket；发送未确认时调用方不能当作已送达。 */
+  send(obj): boolean {
+    if (this.ws === null || this.ws.readyState !== 1) return false;
+    try {
       this.ws.send(JSON.stringify(obj));
-      try {
-        this.onOutbound(obj);
-      } catch {
-        /* 用量估算失败不影响音频/工具帧 */
-      }
+    } catch {
+      return false;
     }
+    try {
+      this.onOutbound(obj);
+    } catch {
+      /* 用量估算失败不影响音频/工具帧 */
+    }
+    return true;
   }
 
   /** input.append：PCM16 16kHz base64 音频块（可选 force_listen / video_frames 透传）。 */
@@ -214,16 +219,18 @@ export class MiniCpmClient {
     this.enqueueInput(frame);
   }
 
-  /** 回填工具结果（delegate_task 的 DSH 结果）。content 直接是字符串。 */
-  sendToolResult(toolCallId: string, content: string) {
-    this.send({ type: 'input.tool_result', tool_call_id: toolCallId, content });
+  /** 回填工具结果（delegate_task 的 DSH 结果）。content 直接是字符串；仅真正发出时返回 true。 */
+  sendToolResult(toolCallId: string, content: string): boolean {
+    return this.send({ type: 'input.tool_result', tool_call_id: toolCallId, content });
   }
 
-  /** 键入文字直达模型（仅 fc_duplex=true 会话）。 */
-  sendStandalone(text: string) {
-    if (!this.fcDuplex) return;
-    this.standaloneSeq += 1;
-    this.send({ type: 'input.standalone_event', content: text, event_id: `typed-${this.standaloneSeq}` });
+  /** 键入文字直达模型（仅 fc_duplex=true 会话）；仅真正发出时返回 true。 */
+  sendStandalone(text: string): boolean {
+    if (!this.fcDuplex) return false;
+    const seq = this.standaloneSeq + 1;
+    if (!this.send({ type: 'input.standalone_event', content: text, event_id: `typed-${seq}` })) return false;
+    this.standaloneSeq = seq;
+    return true;
   }
 
   close() {

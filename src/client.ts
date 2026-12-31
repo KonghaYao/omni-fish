@@ -14,17 +14,153 @@ window.__ModuleLoader__.load({
   id: '@konghaoyao/omni-fish',
   factory(require) {
     const React = require('react');
+    const ReactDOM = require('react-dom');
     const h = React.createElement;
-    const { useState, useEffect, useRef } = React;
+    const { useState, useEffect, useRef, useLayoutEffect } = React;
 
     const FLOATING_OVERLAY_ID = 'omni-fish.floating';
     const FLOATING_ORDER = 100;
     const FLOAT_PREFS_KEY = 'ofish.floating.v2';
+    const MODE_PREFS_KEY = 'ofish.mode.v1';
+    const MODE_FLOATING = 'floating';
+    const MODE_SIDEBAR = 'sidebar';
+    const SIDEBAR_TAB_ID = '@konghaoyao/omni-fish';
+    const SIDEBAR_TAB_KIND = 'omni-fish';
+    const SIDEBAR_MODE_LABEL = '切换到侧边栏模式';
+    const FLOATING_MODE_LABEL = '切换到浮动模式';
     const FLOAT_NARROW_QUERY = '(max-width: 1180px)';
     // overlay frame（而非整个视口）窄于该宽度时也把卡片收进窗口流，避免卡片被 frame 左缘裁掉。
     const FLOAT_NARROW_WIDTH = 1180;
     const FLOAT_EDGE_MARGIN = 8;
     const FLOAT_CARD_GAP = 14;
+
+    // ---- 模式（默认浮动；localStorage 持久化；两个 slot 共享同一份状态） ----
+    const readOmniFishMode = () => {
+      if (typeof window === 'undefined' || !window.localStorage) return MODE_FLOATING;
+      try {
+        return window.localStorage.getItem(MODE_PREFS_KEY) === MODE_SIDEBAR ? MODE_SIDEBAR : MODE_FLOATING;
+      } catch {
+        return MODE_FLOATING;
+      }
+    };
+    const writeOmniFishMode = (mode) => {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      try {
+        window.localStorage.setItem(MODE_PREFS_KEY, mode === MODE_SIDEBAR ? MODE_SIDEBAR : MODE_FLOATING);
+      } catch {
+        /* 忽略：隐私模式或 localStorage 不可用 */
+      }
+    };
+    const createOmniFishModeStore = () => {
+      let mode = readOmniFishMode();
+      const listeners = new Set<(nextMode: string) => void>();
+      return {
+        get: () => mode,
+        set(next) {
+          const value = next === MODE_SIDEBAR ? MODE_SIDEBAR : MODE_FLOATING;
+          if (value === mode) return;
+          mode = value;
+          writeOmniFishMode(mode);
+          for (const listener of [...listeners]) listener(mode);
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+    };
+    const omniFishModeStore = createOmniFishModeStore();
+    const useOmniFishMode = () => {
+      const [mode, setMode] = useState(omniFishModeStore.get);
+      useEffect(() => omniFishModeStore.subscribe(setMode), []);
+      return mode;
+    };
+
+    // ---- 侧边栏 body 的 portal 目标：由 body 挂载时登记，overlay 里的常驻应用实例 portal 进去 ----
+    const omniFishPortalTargets = new Set<HTMLElement>();
+    const omniFishPortalListeners = new Set<() => void>();
+    let omniFishPortalTarget: HTMLElement | null = null;
+    const syncOmniFishPortalTarget = () => {
+      const next = omniFishPortalTargets.values().next().value || null;
+      if (next === omniFishPortalTarget) return;
+      omniFishPortalTarget = next;
+      for (const listener of [...omniFishPortalListeners]) listener();
+    };
+    const registerOmniFishPortalTarget = (element) => {
+      omniFishPortalTargets.add(element);
+      syncOmniFishPortalTarget();
+      return () => {
+        omniFishPortalTargets.delete(element);
+        syncOmniFishPortalTarget();
+      };
+    };
+    const useOmniFishPortalTarget = () => {
+      const [target, setTarget] = useState(() => omniFishPortalTarget);
+      useEffect(() => {
+        const sync = () => setTarget(omniFishPortalTarget);
+        omniFishPortalListeners.add(sync);
+        sync();
+        return () => {
+          omniFishPortalListeners.delete(sync);
+        };
+      }, []);
+      return target;
+    };
+
+    // ---- 模式切换控制器：切到侧边栏时只打开/聚焦标签；切回浮动时只关闭自己的标签，永不结束通话 ----
+    let omniFishModeController: any = null;
+    const createOmniFishModeController = (sidebarRight) => {
+      const tabsOfKind = (sessionId) =>
+        sidebarRight.openTabs
+          .getSnapshot()
+          .filter((tab) => tab.kind === SIDEBAR_TAB_KIND && (sessionId === undefined || tab.sessionId === sessionId));
+      return {
+        enterSidebarMode(sessionId) {
+          if (omniFishModeStore.get() === MODE_SIDEBAR) return null;
+          const targetSession =
+            typeof sessionId === 'string' && sessionId !== '' ? sessionId : sidebarRight.mounted.getSnapshot();
+          if (targetSession === undefined) return '当前没有活动会话，无法切换到侧边栏模式。请先打开一个会话。';
+          try {
+            const tabs = tabsOfKind(targetSession);
+            if (tabs.length === 0) sidebarRight.openTab(SIDEBAR_TAB_KIND);
+            else sidebarRight.focus(tabs[0].tabId);
+          } catch (error) {
+            return '切换到侧边栏模式失败：' + String((error && error.message) || error || '未知错误');
+          }
+          omniFishModeStore.set(MODE_SIDEBAR);
+          return null;
+        },
+        enterFloatingMode() {
+          omniFishModeStore.set(MODE_FLOATING);
+          const sessionId = sidebarRight.mounted.getSnapshot();
+          if (sessionId === undefined) return;
+          for (const tab of tabsOfKind(sessionId)) {
+            try {
+              sidebarRight.close(tab.tabId);
+            } catch {
+              /* 忽略：会话/布局可能已销毁 */
+            }
+          }
+        },
+        ensureSidebarTab(sessionId) {
+          if (omniFishModeStore.get() !== MODE_SIDEBAR) return;
+          if (typeof sessionId !== 'string' || sessionId === '') return;
+          if (sidebarRight.mounted.getSnapshot() !== sessionId) return;
+          if (tabsOfKind(sessionId).length > 0) return;
+          try {
+            sidebarRight.openTab(SIDEBAR_TAB_KIND);
+          } catch {
+            /* 会话 store 尚未 mint 时忽略，下一次会话渲染会重试 */
+          }
+        },
+        handleSidebarTabClosed(sessionId) {
+          if (omniFishModeStore.get() !== MODE_SIDEBAR) return;
+          if (sidebarRight.mounted.getSnapshot() !== sessionId) return;
+          if (tabsOfKind(sessionId).length <= 1) omniFishModeStore.set(MODE_FLOATING);
+        },
+      };
+    };
+
     // 浮窗重挂载（面板重新打开）时先沿用最近一次 /status 快照，避免上下文用量短暂归零。
     let lastStatusSnapshot: any = null;
     const USER_LINE_MS = 4000;
@@ -1106,6 +1242,73 @@ window.__ModuleLoader__.load({
 }
 .ofish-floating.is-collapsed .ofish-orb-user-text { -webkit-line-clamp: 2; }
 .ofish-floating.is-collapsed .ofish-cam-preview { display: none; }
+
+/* ---------- 侧边栏模式（同一应用实例 portal 进 sidebar tab body） ---------- */
+.ofish-sidebar-app {
+  display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-primary,#1f2329);
+}
+.ofish-sidebar-app .ofish-sidebar-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+.ofish-sidebar-app .ofish-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.ofish-sidebar-app .ofish-header { padding: 12px 16px 10px; }
+.ofish-sidebar-app .ofish-sidebar-header { cursor: default; }
+.ofish-sidebar-app .ofish-chat { flex: 0 0 auto; }
+.ofish-sidebar-app .ofish-context { margin: 8px 16px 0; }
+.ofish-sidebar-app .ofish-user-line.is-sidebar { position: static; max-width: none; margin: 10px 16px 0; white-space: normal; }
+.ofish-sidebar-app .ofish-user-line.is-sidebar .ofish-user-line-text { white-space: normal; }
+.ofish-sidebar-app .ofish-cam-preview.is-sidebar { position: static; width: 132px; margin: 10px 16px; }
+.ofish-sidebar-app .ofish-float-cards {
+  position: static; right: auto; bottom: auto;
+  display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  padding: 10px 16px 12px; pointer-events: auto;
+}
+.ofish-sidebar-app .ofish-float-card {
+  width: 100%; max-width: none; max-height: min(70vh, 680px);
+  box-shadow: none; border-radius: 14px;
+}
+.ofish-sidebar-app .ofish-bottom { padding-bottom: 8px; }
+.ofish-task-count-badge {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px;
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  color: #fff; font-size: 10.5px; font-weight: 650; line-height: 1;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(37,99,235,.32);
+}
+.ofish-mode-switch {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11px; font-weight: 600; line-height: 1.35; white-space: nowrap;
+  cursor: pointer; pointer-events: auto;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.ofish-mode-switch:hover {
+  border-color: rgba(37,99,235,.28); color: var(--ofish-accent,#2563eb);
+  background: rgba(37,99,235,.06);
+}
+.ofish-sidebar-tab-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ofish-sidebar-tab-title-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ofish-sidebar-tab-switch {
+  flex: none; display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 6px; border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-1,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+  cursor: pointer;
+}
+.ofish-sidebar-tab-switch:hover { border-color: rgba(37,99,235,.28); color: var(--ofish-accent,#2563eb); }
+.ofish-sidebar-host { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+.ofish-sidebar-placeholder {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 24px; text-align: center;
+  color: var(--dsw-alias-label-secondary,#6b7280); font-size: 12.5px; line-height: 1.6;
+}
+.ofish-sidebar-placeholder-title { font-size: 14px; font-weight: 650; color: var(--dsw-alias-label-primary,#1f2329); }
 `;
 
     // ---- 内联 SVG 图标 ----
@@ -1127,6 +1330,21 @@ window.__ModuleLoader__.load({
       );
     }
     const iconChevron = (size) => svg(size || 11, h('path', { d: 'M6 9l6 6 6-6' }));
+    const iconSidebar = (size) =>
+      svg(
+        size || 15,
+        h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 3 }), h('path', { d: 'M15 4v16' })),
+      );
+    const iconFloat = (size) =>
+      svg(
+        size || 15,
+        h(
+          React.Fragment,
+          null,
+          h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 3 }),
+          h('path', { d: 'M13 12h5v4h-5z' }),
+        ),
+      );
     const iconVideo = (size) =>
       svg(
         size || 15,
@@ -2296,6 +2514,9 @@ void main() {
     function OmniFishFloating(props) {
       const sessionInfo = props.useSessions(selectCurrentSession, sameSessionInfo);
       const activePanelId = props.usePanelInfo((state) => state.activePanelId);
+      const mode = useOmniFishMode();
+      const sidebarPortalTarget = useOmniFishPortalTarget();
+      const isSidebar = mode === MODE_SIDEBAR;
       const initialPrefsRef = useRef(null);
       const firstRunRef = useRef(null);
       if (initialPrefsRef.current === null) initialPrefsRef.current = readFloatingPrefs();
@@ -2304,6 +2525,8 @@ void main() {
       const firstRun = firstRunRef.current;
       // 首次进入没有浮窗偏好：直接展开并显示设置页，先完成服务连接；已有用户维持原默认收起态。
       const [collapsed, setCollapsed] = useState(firstRun ? false : initialPrefs.collapsed !== false);
+      // 侧边栏模式始终展示完整面板；浮动模式的折叠状态只在切回浮动时恢复。
+      const compact = !isSidebar && collapsed;
       const [messagesOpen, setMessagesOpen] = useState(false);
       const [tasksExpanded, setTasksExpanded] = useState(false);
       const [settingsOpen, setSettingsOpen] = useState(firstRun);
@@ -2366,6 +2589,7 @@ void main() {
       const [quality, setQuality] = useState('sd');
       const [starting, setStarting] = useState(false);
       const [localError, setLocalError] = useState(null);
+      const [modeError, setModeError] = useState(null);
       const [keyValue, setKeyValue] = useState('');
       const [savingKey, setSavingKey] = useState(false);
       const [keyMsg, setKeyMsg] = useState(null);
@@ -2545,6 +2769,15 @@ void main() {
         }
       }, [status.connected, statusLoaded, status.sessionId, config.video]);
 
+      // 侧边栏模式：会话切换/刷新恢复后确保本插件标签存在；显式关闭标签由 close handler 回退到浮动。
+      useEffect(() => {
+        if (!isSidebar || sessionInfo.phase !== 'ready' || sessionInfo.id === '') return undefined;
+        const timer = setTimeout(() => {
+          if (omniFishModeController) omniFishModeController.ensureSidebarTab(sessionInfo.id);
+        }, 0);
+        return () => clearTimeout(timer);
+      }, [isSidebar, sessionInfo.id, sessionInfo.phase]);
+
       // 卡片默认关闭；仅在挂载后恢复上次打开状态（避免组件渲染初始状态就被持久化值打开）。
       useEffect(() => {
         if (initialPrefs.messagesOpen === true) setMessagesOpen(true);
@@ -2607,7 +2840,7 @@ void main() {
           if (ro) ro.disconnect();
           window.removeEventListener('resize', measure);
         };
-      }, []);
+      }, [isSidebar]);
 
       // 窄屏（视口或 overlay frame）只保留一张卡片，避免消息详情与设置互相遮挡。
       useEffect(() => {
@@ -2648,7 +2881,7 @@ void main() {
           if (ro) ro.disconnect();
           window.removeEventListener('resize', clamp);
         };
-      }, [collapsed, messagesOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
+      }, [isSidebar, collapsed, messagesOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
 
       // 收起 / 展开后恢复该状态上次保存的位置；位置由用户拖动或初始锚点决定。
       const setCollapsedKeepingOrb = (next) => {
@@ -2722,7 +2955,7 @@ void main() {
       // 未连接时点击 orb 开始/打开通话；已连接时点击 orb 进入消息详情，不再由 orb 结束通话。
       // 结束通话只走底部“结束通话”按钮；折叠/展开只影响窗口形态。
       const openDetailsFromOrb = () => {
-        if (collapsed) setCollapsedKeepingOrb(false);
+        if (compact) setCollapsedKeepingOrb(false);
         setMessagesOpen(true);
       };
       const onOrbClick = () => {
@@ -2827,7 +3060,7 @@ void main() {
             /* 忽略 */
           }
         }
-        // 闭上耳朵 = 关闭 omni 语音输出 + 停止麦克风聆听；睁开耳朵时仅在通话仍连接时恢复采集。
+        // 闭上耳朵 = 关闭 omni 语音输出 + 停止麦克风聆听；恢复聆听时仅在通话仍连接时恢复采集。
         if (next) stopMic();
         sendAudioMute(next);
         if (!next && status.connected) void startMic();
@@ -3586,7 +3819,7 @@ void main() {
             /* 忽略 */
           }
         };
-      }, [cameraOn, cameraPreviewVersion]);
+      }, [cameraOn, cameraPreviewVersion, isSidebar]);
 
       // 卸载清理
       useEffect(
@@ -3847,7 +4080,7 @@ void main() {
           : null;
       const transcript = Array.isArray(status.transcript) ? status.transcript : [];
       const connected = !!status.connected;
-      const lastError = localError || avError || status.lastError || null;
+      const lastError = localError || avError || modeError || status.lastError || null;
       const langLabel = lang === 'en' ? 'English' : '中文';
       const statusLabel = !statusLoaded
         ? '正在检查…'
@@ -3965,6 +4198,20 @@ void main() {
         setSettingsOpen(next);
         if (next && narrowLayout) setMessagesOpen(false);
       };
+      const switchToSidebarMode = () => {
+        const error = omniFishModeController
+          ? omniFishModeController.enterSidebarMode()
+          : '当前 DSH 没有可用的右侧边栏服务，无法切换到侧边栏模式。';
+        setModeError(error || null);
+      };
+      const switchToFloatingMode = () => {
+        if (!omniFishModeController) {
+          setModeError('当前 DSH 没有可用的右侧边栏服务，无法切换模式。');
+          return;
+        }
+        setModeError(null);
+        omniFishModeController.enterFloatingMode();
+      };
 
       const onHeaderPointerDown = (event) => {
         if (event.button !== undefined && event.button !== 0) return;
@@ -4021,7 +4268,7 @@ void main() {
 
       // 收起态的小球直接拖动（带 5px 阈值，拖动后不触发点击开始/结束通话）。
       const onOrbPointerDown = (event) => {
-        if (!collapsed) return;
+        if (!compact) return;
         if (event.button !== undefined && event.button !== 0) return;
         const target = event.target;
         if (target && typeof target.closest === 'function' && target.closest('button')) return;
@@ -4096,59 +4343,97 @@ void main() {
           icon,
         );
 
-      const topBar = h(
-        'header',
-        {
-          className: 'ofish-header',
-          title: '拖动浮窗',
-          onPointerDown: onHeaderPointerDown,
-          onPointerMove: onHeaderPointerMove,
-          onPointerUp: endHeaderDrag,
-          onPointerCancel: endHeaderDrag,
-          onLostPointerCapture: endHeaderDrag,
-        },
+      const modeSwitchButton = (toSidebar) =>
         h(
-          'div',
-          { className: 'ofish-header-top' },
+          'button',
+          {
+            type: 'button',
+            className: 'ofish-float-iconbtn',
+            title: toSidebar ? SIDEBAR_MODE_LABEL : FLOATING_MODE_LABEL,
+            'aria-label': toSidebar ? SIDEBAR_MODE_LABEL : FLOATING_MODE_LABEL,
+            onClick: toSidebar ? switchToSidebarMode : switchToFloatingMode,
+          },
+          toSidebar ? iconSidebar(15) : iconFloat(15),
+        );
+
+      const runningTaskBadge =
+        runningTasks.length > 0
+          ? h(
+              'span',
+              {
+                className: 'ofish-task-count-badge',
+                role: 'status',
+                title: runningTasks.length + ' 个后台任务正在运行',
+                'aria-label': runningTasks.length + ' 个后台任务正在运行',
+              },
+              runningTasks.length,
+            )
+          : null;
+
+      const renderHeader = (sidebarHeader) => {
+        const headerProps = sidebarHeader
+          ? { className: 'ofish-header ofish-sidebar-header' }
+          : {
+              className: 'ofish-header',
+              title: '拖动浮窗',
+              onPointerDown: onHeaderPointerDown,
+              onPointerMove: onHeaderPointerMove,
+              onPointerUp: endHeaderDrag,
+              onPointerCancel: endHeaderDrag,
+              onLostPointerCapture: endHeaderDrag,
+            };
+        return h(
+          'header',
+          headerProps,
           h(
             'div',
-            { className: 'ofish-title-wrap' },
-            h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'),
-            h('div', { className: 'ofish-subtitle', title: sessionHint }, sessionSubtitle),
-          ),
-          h(
-            'div',
-            { className: 'ofish-header-actions' },
-            cardButton(
-              'ofish-open-messages',
-              '消息详情',
-              messagesOpen,
-              iconChat(15),
-              'ofish-card-messages',
-              toggleMessagesCard,
-            ),
-            cardButton(
-              'ofish-open-settings',
-              '设置',
-              settingsOpen,
-              iconSettings(15),
-              'ofish-card-settings',
-              toggleSettingsCard,
+            { className: 'ofish-header-top' },
+            h(
+              'div',
+              { className: 'ofish-title-wrap' },
+              h('div', { className: 'ofish-title' }, 'MiniCPM-o 5.5'),
+              h('div', { className: 'ofish-subtitle', title: sessionHint }, sessionSubtitle),
             ),
             h(
-              'button',
-              {
-                type: 'button',
-                className: 'ofish-float-iconbtn',
-                title: '折叠为 orb',
-                'aria-label': '折叠为 orb',
-                onClick: () => setCollapsedKeepingOrb(true),
-              },
-              iconChevron(14),
+              'div',
+              { className: 'ofish-header-actions' },
+              runningTaskBadge,
+              cardButton(
+                'ofish-open-messages',
+                '消息详情',
+                messagesOpen,
+                iconChat(15),
+                'ofish-card-messages',
+                toggleMessagesCard,
+              ),
+              cardButton(
+                'ofish-open-settings',
+                '设置',
+                settingsOpen,
+                iconSettings(15),
+                'ofish-card-settings',
+                toggleSettingsCard,
+              ),
+              modeSwitchButton(!sidebarHeader),
+              sidebarHeader
+                ? null
+                : h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'ofish-float-iconbtn',
+                      title: '折叠为 orb',
+                      'aria-label': '折叠为 orb',
+                      onClick: () => setCollapsedKeepingOrb(true),
+                    },
+                    iconChevron(14),
+                  ),
             ),
           ),
-        ),
-      );
+        );
+      };
+      const topBar = renderHeader(false);
+      const sidebarHeader = renderHeader(true);
 
       const orbState = !connected
         ? 'idle'
@@ -4182,7 +4467,7 @@ void main() {
             'ofish-orb-wrap' +
             (connected ? ' is-live' : '') +
             (orbClickable ? ' is-clickable' : '') +
-            (collapsed ? ' is-launcher ofish-orb-launcher' : ''),
+            (compact ? ' is-launcher ofish-orb-launcher' : ''),
           'data-state': orbState,
           role: 'button',
           tabIndex: 0,
@@ -4215,7 +4500,7 @@ void main() {
           },
           h(OrbCanvas, { state: orbState }),
         ),
-        collapsed && runningTasks.length > 0
+        compact && runningTasks.length > 0
           ? h(
               'span',
               {
@@ -4234,8 +4519,8 @@ void main() {
               {
                 type: 'button',
                 className: 'ofish-mute-badge',
-                title: 'omni 语音已关闭，麦克风聆听也已停止，点击睁开耳朵',
-                'aria-label': 'omni 语音与麦克风聆听已关闭，点击睁开耳朵',
+                title: 'omni 语音已关闭，麦克风聆听也已停止，点击恢复聆听',
+                'aria-label': 'omni 语音与麦克风聆听已关闭，点击恢复聆听',
                 onClick: (event) => {
                   event.stopPropagation();
                   toggleSoundMuted();
@@ -4251,7 +4536,7 @@ void main() {
               h('span', { className: 'ofish-mute-badge-x' }, iconClose(9)),
             )
           : null,
-        collapsed
+        compact
           ? h(
               'button',
               {
@@ -4355,20 +4640,20 @@ void main() {
             type: 'button',
             className: 'ofish-orb-control' + (soundMuted ? ' is-on' : ''),
             'aria-label': soundMuted
-              ? '睁开耳朵，恢复 omni 语音输出并重新开启麦克风聆听'
+              ? '恢复聆听，重新开启 omni 语音输出与麦克风聆听'
               : '闭上耳朵，关闭 omni 语音输出并停止麦克风聆听',
             'aria-pressed': soundMuted,
             title: soundMuted
-              ? '睁开耳朵，恢复 omni 语音输出与麦克风聆听'
+              ? '恢复聆听，重新开启 omni 语音输出与麦克风聆听'
               : '闭上耳朵，同时关闭 omni 语音输出与麦克风聆听',
             onClick: toggleSoundMuted,
           },
           iconSpeaker(16),
         ),
-        h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '睁开耳朵' : '闭上耳朵'),
+        h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '恢复聆听' : '闭上耳朵'),
       );
       // 卡片只做侧边弹层，不再通过移动窗口来给卡片腾空间；窗口位置始终由用户/默认锚点决定。
-      const cardsVisible = !collapsed && (messagesOpen || settingsOpen);
+      const cardsVisible = !compact && (messagesOpen || settingsOpen);
       const cardsStacked = cardsVisible && !narrowLayout && messagesOpen && settingsOpen;
       const cardsNeed = 360 + FLOAT_CARD_GAP;
       let cardsSide = 'left';
@@ -4382,26 +4667,28 @@ void main() {
         ? h(
             'div',
             {
-              className: 'ofish-user-line',
+              className: 'ofish-user-line' + (isSidebar ? ' is-sidebar' : ''),
               role: 'status',
               'data-role': userLine.role,
               title: userLine.text,
-              style: (() => {
-                if (!position) {
-                  const windowWidth = collapsed ? 76 : 372;
-                  return {
-                    top: '48px',
-                    right: `calc(50% + ${windowWidth / 2 + 12}px)`,
-                  };
-                }
-                const windowWidth = collapsed ? 76 : 372;
-                const hasRoomOnLeft =
-                  frameSize.width <= 0 || position.right + windowWidth + 12 + 220 <= frameSize.width;
-                return {
-                  right: (hasRoomOnLeft ? position.right + windowWidth + 12 : 12) + 'px',
-                  bottom: position.bottom + 16 + 'px',
-                };
-              })(),
+              style: isSidebar
+                ? undefined
+                : (() => {
+                    if (!position) {
+                      const windowWidth = compact ? 76 : 372;
+                      return {
+                        top: '48px',
+                        right: `calc(50% + ${windowWidth / 2 + 12}px)`,
+                      };
+                    }
+                    const windowWidth = compact ? 76 : 372;
+                    const hasRoomOnLeft =
+                      frameSize.width <= 0 || position.right + windowWidth + 12 + 220 <= frameSize.width;
+                    return {
+                      right: (hasRoomOnLeft ? position.right + windowWidth + 12 : 12) + 'px',
+                      bottom: position.bottom + 16 + 'px',
+                    };
+                  })(),
             },
             h('span', { className: 'ofish-user-line-label' }, userLine.label),
             h('span', { className: 'ofish-user-line-text' }, userLine.text),
@@ -4415,7 +4702,7 @@ void main() {
           'div',
           { className: 'ofish-orb-hero' },
           orbWrap,
-          !collapsed
+          !compact
             ? h(
                 'div',
                 { className: 'ofish-orb-controls' },
@@ -4426,14 +4713,14 @@ void main() {
               )
             : null,
         ),
-        !collapsed && singleCamera
+        !compact && singleCamera
           ? h(
               'div',
               { className: 'ofish-camera-hint', id: 'ofish-camera-hint', role: 'status' },
               '当前设备只有一个摄像头，无法切换前/后摄',
             )
           : null,
-        !collapsed
+        !compact
           ? h(
               'div',
               { className: 'ofish-status' },
@@ -4441,7 +4728,7 @@ void main() {
               h('span', null, statusLabel),
             )
           : null,
-        !collapsed && (sessionBindingMismatch || sessionSwitchedDuringCall)
+        !compact && (sessionBindingMismatch || sessionSwitchedDuringCall)
           ? h(
               'div',
               { className: 'ofish-session-warning', role: 'status' },
@@ -4478,7 +4765,7 @@ void main() {
       const chatPane = h(
         'div',
         { className: 'ofish-chat ofish-chat--center ofish-float-chat' },
-        h('div', { className: 'ofish-chat-group' }, orbArea, collapsed ? null : latestReplyBlock),
+        h('div', { className: 'ofish-chat-group' }, orbArea, compact ? null : latestReplyBlock),
       );
 
       const emptyMessages = h(
@@ -4856,7 +5143,7 @@ void main() {
           )
         : null;
       const cards =
-        !collapsed && (messagesCard || settingsCard)
+        !compact && (messagesCard || settingsCard)
           ? h('div', { className: 'ofish-float-cards', ref: cardsRef }, messagesCard, settingsCard)
           : null;
 
@@ -4945,15 +5232,52 @@ void main() {
         return () => {
           if (ro) ro.disconnect();
         };
-      }, [collapsed]);
+      }, [collapsed, isSidebar]);
       const previewBottom = bottomBarH > 0 ? bottomBarH + 12 : 84;
+
+      const cameraPreview = cameraOn
+        ? h(
+            'div',
+            {
+              className: 'ofish-cam-preview' + (isSidebar ? ' is-sidebar' : ''),
+              style: isSidebar ? undefined : { bottom: previewBottom + 'px' },
+            },
+            h('video', {
+              ref: camPreviewRef,
+              className: 'ofish-cam-video' + (cameraFacing === 'user' ? ' is-mirrored' : ''),
+              autoPlay: true,
+              muted: true,
+              playsInline: true,
+            }),
+            h('span', { className: 'ofish-cam-label' }, 'PREVIEW'),
+          )
+        : null;
+
+      // 侧边栏模式复用同一个组件实例：只改变渲染容器，不卸载通话/音频状态。
+      const sidebarApp = h(
+        'div',
+        { className: 'ofish-root ofish-sidebar-app' },
+        h('style', null, CSS),
+        h(
+          'div',
+          { className: 'ofish-sidebar-shell' },
+          sidebarHeader,
+          h('div', { className: 'ofish-sidebar-scroll' }, userLineBlock, chatPane, cameraPreview, contextMeter, cards),
+          bottomBar,
+        ),
+      );
+
+      if (isSidebar) {
+        if (!sidebarPortalTarget) return null;
+        return ReactDOM.createPortal(sidebarApp, sidebarPortalTarget);
+      }
 
       return h(
         'div',
         {
           className:
             'ofish-floating' +
-            (collapsed ? ' is-collapsed' : '') +
+            (compact ? ' is-collapsed' : '') +
             (narrowLayout ? ' is-narrow' : '') +
             (position ? '' : ' is-default-position') +
             (cardsVisible && !narrowLayout && cardsSide === 'right' ? ' is-cards-right' : '') +
@@ -4990,27 +5314,11 @@ void main() {
           h(
             'div',
             { className: 'ofish-window-shell' },
-            !collapsed ? topBar : null,
+            !compact ? topBar : null,
             chatPane,
-            !collapsed ? contextMeter : null,
-            !collapsed ? bottomBar : null,
-            cameraOn
-              ? h(
-                  'div',
-                  {
-                    className: 'ofish-cam-preview',
-                    style: { bottom: previewBottom + 'px' },
-                  },
-                  h('video', {
-                    ref: camPreviewRef,
-                    className: 'ofish-cam-video' + (cameraFacing === 'user' ? ' is-mirrored' : ''),
-                    autoPlay: true,
-                    muted: true,
-                    playsInline: true,
-                  }),
-                  h('span', { className: 'ofish-cam-label' }, 'PREVIEW'),
-                )
-              : null,
+            !compact ? contextMeter : null,
+            !compact ? bottomBar : null,
+            cameraPreview,
           ),
           cards,
         ),
@@ -5018,18 +5326,185 @@ void main() {
       );
     }
 
+    // 面板头部（tab strip 的 title 槽）：侧边栏模式下提供「切换到浮动模式」。
+    function OmniFishSidebarTitle() {
+      const mode = useOmniFishMode();
+      const switchToFloating = (event) => {
+        event.stopPropagation();
+        if (omniFishModeController) omniFishModeController.enterFloatingMode();
+      };
+      return h(
+        'span',
+        {
+          className: 'ofish-sidebar-tab-title',
+          style: { display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+        },
+        h(
+          'span',
+          {
+            className: 'ofish-sidebar-tab-title-label',
+            style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+          },
+          'omni-fish',
+        ),
+        mode === MODE_SIDEBAR
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'ofish-sidebar-tab-switch',
+                title: FLOATING_MODE_LABEL,
+                'aria-label': FLOATING_MODE_LABEL,
+                'data-ofish-mode-switch': 'floating',
+                style: {
+                  flex: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  padding: '2px 6px',
+                  borderRadius: '999px',
+                  border: '1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12))',
+                  background: 'var(--dsw-alias-bg-layer-1,#fff)',
+                  color: 'var(--dsw-alias-label-secondary,#6b7280)',
+                  fontSize: '10px',
+                  fontWeight: 600,
+                  lineHeight: 1.4,
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                },
+                onClick: switchToFloating,
+                onPointerDown: (event) => event.stopPropagation(),
+                onKeyDown: (event) => event.stopPropagation(),
+              },
+              iconFloat(12),
+              h('span', null, '浮动模式'),
+            )
+          : null,
+      );
+    }
+
+    // 标签正文：它只是一个空容器；真正的应用实例常驻在 shell.overlay，通过 portal 渲染进来。
+    function OmniFishSidebarBody(props) {
+      const tabInfo = props.useTabInfo();
+      const mode = useOmniFishMode();
+      const targetRef = useRef(null);
+      const [modeError, setModeError] = useState(null);
+      const visible = tabInfo.tab.visible;
+      const isSidebar = mode === MODE_SIDEBAR;
+      useLayoutEffect(() => {
+        const element = targetRef.current;
+        if (!element || !isSidebar || !visible) return undefined;
+        return registerOmniFishPortalTarget(element);
+      }, [isSidebar, visible]);
+      if (isSidebar) {
+        return h(
+          'div',
+          { className: 'ofish-sidebar-host' },
+          h('div', {
+            ref: targetRef,
+            'data-ofish-sidebar-target': 'true',
+            style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' },
+          }),
+        );
+      }
+      return h(
+        'div',
+        { className: 'ofish-sidebar-host' },
+        h(
+          'div',
+          { className: 'ofish-sidebar-placeholder' },
+          h('div', { className: 'ofish-sidebar-placeholder-title' }, 'omni-fish 当前以浮动模式运行'),
+          h('div', null, '切换到侧边栏模式后，浮动球与浮动窗口会完全隐藏；正在进行的通话会保留连接，不会结束。'),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'ofish-btn ofish-btn--primary',
+              onClick: () => {
+                const error = omniFishModeController
+                  ? omniFishModeController.enterSidebarMode()
+                  : '当前 DSH 没有可用的右侧边栏服务，无法切换到侧边栏模式。';
+                setModeError(error || null);
+              },
+            },
+            SIDEBAR_MODE_LABEL,
+          ),
+          modeError ? h('div', { className: 'ofish-inline-msg is-err' }, modeError) : null,
+        ),
+      );
+    }
+
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
         const t = ctx.locale.bind('omniFish');
         ctx.effect(
           () =>
             ctx.locale.register('omniFish', {
-              zh: { 'tab.title': 'omni-fish' },
-              en: { 'tab.title': 'omni-fish' },
+              zh: {
+                'tab.title': 'omni-fish',
+                'guide.title': 'omni-fish',
+                'guide.description': 'MiniCPM-o 全模态前台 + DeepSeek Harness agent 后台',
+              },
+              en: {
+                'tab.title': 'omni-fish',
+                'guide.title': 'omni-fish',
+                'guide.description': 'MiniCPM-o omni foreground with a DeepSeek Harness agent backend',
+              },
             }),
           'omni-fish.locale',
         );
+
+        // 侧边栏标签类型/正文/标题各注册一次；模式切换只控制渲染，绝不重复注册。
+        ctx.effect(
+          () =>
+            ctx.sidebarRightTabs.register({
+              id: SIDEBAR_TAB_ID,
+              kind: SIDEBAR_TAB_KIND,
+              multiple: false,
+              priority: 'extension',
+              title: () => t('tab.title'),
+              guide: [
+                {
+                  id: 'open',
+                  order: 10,
+                  title: () => t('guide.title'),
+                  description: () => t('guide.description'),
+                },
+              ],
+            }),
+          'omni-fish.sidebar.type',
+        );
+        ctx.effect(
+          () =>
+            ctx.slots.inject('sidebar.right.pane.tab', () =>
+              ctx.slots.register({ name: 'sidebar.right.pane.tab', key: SIDEBAR_TAB_ID }, OmniFishSidebarBody),
+            ),
+          'omni-fish.sidebar.body',
+        );
+        ctx.effect(
+          () =>
+            ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+              ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: SIDEBAR_TAB_ID }, OmniFishSidebarTitle),
+            ),
+          'omni-fish.sidebar.title',
+        );
+
+        ctx.effect(() => {
+          const controller = createOmniFishModeController(ctx.sidebarRight);
+          omniFishModeController = controller;
+          const registerCloseHandler = ctx.sidebarRight.registerCloseHandler;
+          const disposeCloseHandler =
+            typeof registerCloseHandler === 'function'
+              ? registerCloseHandler.call(ctx.sidebarRight, SIDEBAR_TAB_KIND, (sessionId) =>
+                  controller.handleSidebarTabClosed(sessionId),
+                )
+              : null;
+          return () => {
+            if (typeof disposeCloseHandler === 'function') disposeCloseHandler();
+            if (omniFishModeController === controller) omniFishModeController = null;
+          };
+        }, 'omni-fish.mode');
 
         ctx.effect(
           () =>
