@@ -56,7 +56,7 @@
   - `agent/turn-stopping` 不再自动把 assistant 文本当结果发出去：若任务仍有挂起的 tool call，会 steer 提醒主 agent 调用 `omni_reply`（最多 2 次）；仍无回复才延迟 8s 兜底交付最近文本一次。
   - 失败（steer 抛错等）时给该 tool call 回错误 `input.tool_result` 并摘掉登记；只有找不到任何挂起 tool call 时才回退 `client.sendStandalone("【后台任务结果 <task_id>】\n" + text)`。
   - 同一主任务可反复追加：不带 `task_id` 的新主任务消息会并入当前仍在进行的 main 任务（`amendments` 数组累积）；带 `task_id` 指向已有主任务也走 `steer`。
-  - 重复委派不再拦截，按追加（amendment）投递：旧版 `findDuplicateDelegation`（相同 message、5 秒窗口、最近受理记录等）拦截已删除，命中也不再返回「重复委派已忽略」；每次 `delegate_task` 都会实际投递（主任务再次 `steer` 并登记 tool call；独立任务再次 `startActivation` 或在已有 child 上 `sendMessage`）。`amendments` 数组只累加规范化后与任务正文或已有追加不同的文本。
+  - 重复委派即时合并：与当前任务/已有 `amendments` 规范化后完全相同的调用，立即回 interim ack；不重复 `steer`、登记 tool call 或写 task transcript。首个有效调用继续等最终结果。不同文本仍按追加投递。新会话 `session.created` 会清理旧会话 pending tool call。
 - **独立任务（兼容路径）**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
   - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。

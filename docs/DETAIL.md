@@ -16,7 +16,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 - `delegate_task` 任务派发（训练版工具面）：
   - `tools` 只下发一个 `delegate_task`，只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/换题、取消、催问进度都走 `message`，追加时写完整任务。
   - 兼容路径：message 含「独立执行」时仍调起 subagent；`task_id` 旧形态仍由宿主兼容处理，但不再下发给模型。
-  - 重复委派不再去重拦截，按追加（amendment）投递：每次 `delegate_task` 都会实际投递（主任务再次 steer、独立任务再次起/追加 subagent），相同请求不会被忽略；与任务正文或已有 `amendments` 规范化后相同的文本不会重复写入追加列表。
+  - 重复委派即时合并：完全相同的 `delegate_task` 不再重复 steer/transcript/pending；如果当前会话有挂起 tool call，立即回「已在后台处理中」的 interim tool_result；首个调用继续等最终结果。不同文本仍按追加投递。新会话会清理旧会话的 pending tool call。
   - 主任务/兼容独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - CUA 桌面操作：设置页「CUA · 桌面操作」开关；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时不注册；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。

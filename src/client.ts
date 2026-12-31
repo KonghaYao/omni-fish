@@ -95,10 +95,10 @@ window.__ModuleLoader__.load({
       error: '错误',
     };
     const ROLE_COLORS = {
-      user: C.labelSecondary,
-      task: C.brand,
-      agent: '#3f6fd8',
-      assistant: C.brand,
+      user: '#64748b',
+      task: '#d97706',
+      agent: '#2563eb',
+      assistant: '#7c3aed',
       tool: '#0f766e',
       error: C.error,
     };
@@ -461,10 +461,10 @@ window.__ModuleLoader__.load({
   background: transparent; box-shadow: none;
   display: flex; flex-direction: column; gap: 2px;
 }
-.ofish-msg--assistant { --ofish-msg-accent: #2563eb; }
-.ofish-msg--task { --ofish-msg-accent: #2563eb; }
-.ofish-msg--user { --ofish-msg-accent: #9ca3af; }
-.ofish-msg--agent { --ofish-msg-accent: #3f6fd8; }
+.ofish-msg--assistant { --ofish-msg-accent: #7c3aed; }
+.ofish-msg--task { --ofish-msg-accent: #d97706; }
+.ofish-msg--user { --ofish-msg-accent: #64748b; }
+.ofish-msg--agent { --ofish-msg-accent: #2563eb; }
 .ofish-msg--tool { --ofish-msg-accent: #0f766e; }
 .ofish-msg--error { --ofish-msg-accent: var(--dsw-alias-state-error-primary,#d23f3f); }
 .ofish-msg-role {

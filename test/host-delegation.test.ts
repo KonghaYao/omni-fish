@@ -276,7 +276,7 @@ const restartWithHistory = (history: any) => {
 };
 
 describe('host delegate_task 事件流', () => {
-  it('没有会话时，两条完全相同的 delegate_task 都通过 list 回退投递给主 agent', async () => {
+  it('没有会话时，两条完全相同的 delegate_task 只投递一次，重复调用立即 ack', async () => {
     const agent = createAgent('fallback-agent');
     harness.agents.list.mockReturnValue([agent]);
     const client = await startSession();
@@ -284,26 +284,24 @@ describe('host delegate_task 事件流', () => {
     await emitDelegate(client, 'call-1', '查一下今天的天气');
     await emitDelegate(client, 'call-2', '查一下今天的天气');
 
-    // 两次都真的 steer 了：没有按 message 去重，也没有返回「重复委派已忽略」。
-    expect(agent.steer).toHaveBeenCalledTimes(2);
+    // 首个调用才真的 steer；第二个重复调用不制造垃圾 steer，直接结束这次 tool call。
+    expect(agent.steer).toHaveBeenCalledTimes(1);
     const first = agent.steer.mock.calls[0][0];
-    const second = agent.steer.mock.calls[1][0];
-    for (const message of [first, second]) {
-      expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-1】\n${OMNI_SKILL_MENTION}\n查一下今天的天气`);
-      expect(message.source).toMatchObject({
-        kind: 'omni',
-        form: 'notice',
-        mode: 'main',
-        taskId: 'main-1',
-        summary: '主任务 main-1：查一下今天的天气',
-      });
-    }
-    expect(first.id).not.toBe(second.id);
+    expect(first.content[0].text).toBe(`【omni 委派 · 主任务 main-1】\n${OMNI_SKILL_MENTION}\n查一下今天的天气`);
+    expect(first.source).toMatchObject({
+      kind: 'omni',
+      form: 'notice',
+      mode: 'main',
+      taskId: 'main-1',
+      summary: '主任务 main-1：查一下今天的天气',
+    });
     expect(agent.followup).not.toHaveBeenCalled();
-    expect(client.toolResults).toEqual([]);
+    expect(client.toolResults).toHaveLength(1);
+    expect(client.toolResults[0].toolCallId).toBe('call-2');
+    expect(client.toolResults[0].content).toContain('已在后台处理中');
 
     const status = await statusOf();
-    // 同一个主任务接收两次投递；相同正文不算追加。
+    // 重复消息不算追加，也不再新增 tool/task transcript。
     expect(status.tasks).toHaveLength(1);
     expect(status.tasks[0]).toMatchObject({
       id: 'main-1',
@@ -311,10 +309,13 @@ describe('host delegate_task 事件流', () => {
       task: '查一下今天的天气',
       status: 'running',
       amendments: 0,
+      pendingToolCalls: 1,
     });
+    expect(status.transcript.filter((row) => row.role === 'tool')).toHaveLength(1);
+    expect(status.transcript.filter((row) => row.role === 'task')).toHaveLength(1);
   });
 
-  it('有活动会话时，两条相同 delegate_task 都按 sessionId 路由到精确主 agent', async () => {
+  it('有活动会话时，两条相同 delegate_task 仍按 sessionId 路由，但重复调用不再 steer', async () => {
     const exact = createAgent('session-agent');
     const decoy = createAgent('decoy-agent');
     harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
@@ -326,10 +327,12 @@ describe('host delegate_task 事件流', () => {
 
     expect(harness.agents.get).toHaveBeenCalledWith('session-agent');
     expect(harness.agents.list).not.toHaveBeenCalled();
-    expect(exact.steer).toHaveBeenCalledTimes(2);
+    expect(exact.steer).toHaveBeenCalledTimes(1);
     expect(decoy.steer).not.toHaveBeenCalled();
     expect(exact.followup).not.toHaveBeenCalled();
-    expect(client.toolResults).toEqual([]);
+    expect(client.toolResults).toEqual([
+      expect.objectContaining({ toolCallId: 'call-2', content: expect.stringContaining('已在后台处理中') }),
+    ]);
 
     // 重复投递复用同一个主 agent watcher，不会叠加 turn-stopping 监听。
     expect(exact.listenerCount('agent/turn-stopping')).toBe(1);

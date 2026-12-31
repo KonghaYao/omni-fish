@@ -47,7 +47,7 @@ const DEFAULT_SYSTEM_PROMPT = [
     '职责边界：需要后台执行时，把用户提出的完整需求整理成一条自包含的 delegate_task message 直接派发；不在前台拆解子任务，不设计实现方案，不预判、不思考具体做法；具体拆解、规划和执行由后台 agent 负责。除非用户明确要求拆分，否则一次需求只派发一个任务。长期记忆若包含与此冲突的旧派发/拆解规则，以当前职责边界为准。',
     '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、取消、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
     '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
-    '5) 上下文与记忆：此前对话记录已注入，记住用户提过的名字、偏好、暗号和要求；后续回答保持连贯，不要重复问已经说过的。',
+    '5) 上下文与记忆：宿主只注入了长期记忆和最近一段对话，历史可能不完整；记住其中提到的名字、偏好、暗号和要求，后续回答保持连贯，不要重复问已经说过的，不知道的旧事要如实说明。',
     '6) 视觉：摄像头开着时你能看到画面，可描述画面内容、回答关于画面里的问题。',
     '设备边界：麦克风、摄像头和屏幕可能来自用户手持的另一台设备（手机/平板/另一台电脑的浏览器），而你的后台 agent 与 CUA 运行在 host 机器上；两者可以不是同一台设备。摄像头画面不等于 host 桌面，用户可能拿着设备走动；不要假设用户就在 host 前。需要操作设备时先确认目标；CUA 只操作 host 本机桌面，不能直接操作用户手持设备。',
     '原则：外部工作必须用 delegate_task 分配，不要假装完成或只凭已有知识硬答；简单问题不要让后台代劳；不确定就说不确定。',
@@ -263,6 +263,7 @@ export function apply(ctx, config = {}) {
                         amendments,
                         speechThrough: typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
                         pending: 0,
+                        pendingToolCalls: [],
                         activation: null,
                         controller: null,
                         status: interrupted ? 'error' : t.status,
@@ -1104,7 +1105,9 @@ export function apply(ctx, config = {}) {
         // 已经有排队待发的回复（omni_reply 未连接入队 / deliverMainResult 已入队）：不要再提醒或兜底。
         if (outbox.items.some((item) => item.taskId === entry.id))
             return;
-        const pending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls : [];
+        const pending = Array.isArray(entry.pendingToolCalls)
+            ? entry.pendingToolCalls.filter((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen))
+            : [];
         if (pending.length === 0)
             return;
         const trimmed = typeof text === 'string' ? text.trim() : '';
@@ -1138,7 +1141,9 @@ export function apply(ctx, config = {}) {
             const current = state.tasks.find((t) => t.id === entry.id);
             if (!current || current.kind !== 'main' || current.status !== 'running')
                 return;
-            const stillPending = Array.isArray(current.pendingToolCalls) ? current.pendingToolCalls : [];
+            const stillPending = Array.isArray(current.pendingToolCalls)
+                ? current.pendingToolCalls.filter((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen))
+                : [];
             if (stillPending.length === 0)
                 return;
             deliverMainResult(current.lastAssistantText || '（主 agent 没有调用 omni_reply 工具，未提供可回复的结果）');
@@ -1347,6 +1352,54 @@ export function apply(ctx, config = {}) {
                     }
                 }
             }
+            // 重复委派（与当前任务或已有追加条件完全一致）不再 steer 主 agent，也不新增任务 transcript。
+            // 如果当前会话已有还在等待的 tool call，立即回一条「处理中」ack 结束这次重复调用；
+            // 否则把本次调用登记为 pending，让最终结果能回到当前会话。首个调用继续等最终结果。
+            const duplicate = !created && entry.status === 'running' && taskMatchesMessage(entry, message);
+            if (duplicate) {
+                const canAck = client !== null &&
+                    typeof client.sendToolResult === 'function' &&
+                    typeof ev.toolCallId === 'string' &&
+                    ev.toolCallId !== '';
+                if (entry.kind === 'main') {
+                    const allPending = Array.isArray(entry.pendingToolCalls) ? entry.pendingToolCalls : [];
+                    const hasCurrentPending = allPending.some((call) => call && (call.sessionGen === undefined || call.sessionGen === sessionGen));
+                    if (hasCurrentPending) {
+                        if (canAck) {
+                            try {
+                                client.sendToolResult(ev.toolCallId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。');
+                            }
+                            catch {
+                                /* 忽略 */
+                            }
+                        }
+                        return;
+                    }
+                    if (!Array.isArray(entry.pendingToolCalls))
+                        entry.pendingToolCalls = [];
+                    entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
+                    scheduleHistoryWrite();
+                    return;
+                }
+                if (entry.kind === 'standalone') {
+                    if (canAck) {
+                        try {
+                            client.sendToolResult(ev.toolCallId, '该任务已在后台处理中，完成后会通知；不要重复派发同一任务。');
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                    }
+                    return;
+                }
+            }
+            // 每个有效委派只记录一条 tool transcript（重复调用不记）。
+            push({
+                role: 'tool',
+                text: toolCallTranscriptText(ev.name, ev.arguments),
+                ts: Date.now(),
+                toolName: ev.name,
+            });
             if (!created) {
                 if (!taskMatchesMessage(entry, message))
                     entry.amendments.push(message);
@@ -1500,7 +1553,9 @@ export function apply(ctx, config = {}) {
         }
         if (ev.type === 'tool_call') {
             addContextLocal(estimateTextTokens(ev.name) + estimateTextTokens(ev.arguments));
-            push({ role: 'tool', text: toolCallTranscriptText(ev.name, ev.arguments), ts: Date.now(), toolName: ev.name });
+            if (ev.name !== 'delegate_task') {
+                push({ role: 'tool', text: toolCallTranscriptText(ev.name, ev.arguments), ts: Date.now(), toolName: ev.name });
+            }
         }
         if (ev.type === 'think')
             addContextLocal(estimateTextTokens(ev.text));
@@ -1543,6 +1598,11 @@ export function apply(ctx, config = {}) {
             state.connected = true;
             state.status = 'listening';
             sessionGen += 1;
+            // 旧连接上的 tool call id 已失效；丢掉它们，后续结果走 standalone。
+            for (const task of state.tasks) {
+                if (Array.isArray(task.pendingToolCalls))
+                    task.pendingToolCalls = [];
+            }
             state.outboxBlocked = false;
             state.outboxLastError = '';
             applyContextMetrics(ev.frame);
@@ -1892,6 +1952,7 @@ export function apply(ctx, config = {}) {
                 finishedAt: t.finishedAt,
                 error: t.error,
                 result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
+                pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls.length : 0,
             })),
             lastError: state.lastError,
             audioUnits,

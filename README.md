@@ -61,7 +61,7 @@ flowchart LR
 3. omni 认为需要外部执行时调用 `delegate_task`：
    - 主任务（兼容路径）：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
    - 独立任务（兼容路径）：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
-   - 重复调用不拦截，按追加（amendment）投递：旧版按相同 message / 5 秒窗口拦截重复委派的逻辑已删除，每次 `delegate_task` 都会实际投递（主任务再次 `agent.steer`；独立任务再次起 subagent 或在已有 child 上追加）；与任务正文或已有 `amendments` 规范化后完全相同的文本不再重复写入追加列表。
+   - 重复调用即时合并（ack）：与任务正文或已有 `amendments` 规范化后完全相同的 `delegate_task`，如果当前会话还有挂起的 tool call，立即回一条「已在后台处理中」的 tool_result，不重复 steer、不新增 transcript、不增加 pending；首个有效调用继续等待最终结果。不同文本仍按追加（amendment）投递。新会话 `session.created` 会清掉旧会话的 pending tool call，避免旧 `toolCallId` 干扰提醒/回执。
 4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
 5. 长期记忆：实时会话上下文达到 80% 时，后台用 subagent（label `omni-memory-compact`）把「旧 compact + 本次未压缩对话」**整体重写**成新的 `.omni-memory.json`；完成后清理该边界之前的 transcript，丢弃旧 MiniCPM 会话，并用 compact、任务清单和边界之后的新消息重建会话。同一时间只跑一次、180 秒超时；失败保留旧记忆。
 
