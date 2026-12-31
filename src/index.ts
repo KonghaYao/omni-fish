@@ -49,7 +49,7 @@ import {
   MEMORY_THROTTLE_MS,
   MEMORY_TIMEOUT_MS,
   TRANSCRIPT_ROLE_LABELS,
-  buildActiveTasksSegment,
+  buildTaskListSegment,
   buildCompactionPrompt,
   buildMemorySegment,
   formatRecentTranscript,
@@ -609,10 +609,10 @@ export function apply(ctx: any, config: any = {}) {
   const buildInit = (opts) => {
     if (config.init !== undefined && config.init !== null && typeof config.init === 'object') return config.init;
     const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
-    const memorySegment = buildMemorySegment(memory.compact);
-    if (memorySegment !== '') segments.push({ kind: 'text', text: memorySegment });
-    const activeTasksSegment = buildActiveTasksSegment(state.tasks);
-    if (activeTasksSegment !== '') segments.push({ kind: 'text', text: activeTasksSegment });
+    const compactSegment = buildMemorySegment(memory.compact);
+    const taskListSegment = buildTaskListSegment(state.tasks);
+    const memoryText = [compactSegment, taskListSegment].filter((part) => part !== '').join('\n\n');
+    if (memoryText !== '') segments.push({ kind: 'text', text: memoryText });
     const historyText = transcriptForInit();
     if (historyText !== '') segments.push({ kind: 'text', text: historyText });
     const init: any = {

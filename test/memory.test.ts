@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MEMORY_ACTIVE_TASKS_MAX_CHARS,
-  MEMORY_ACTIVE_TASKS_TITLE,
+  MEMORY_TASK_LIST_MAX_CHARS,
+  MEMORY_TASK_LIST_TITLE,
   MEMORY_COMPACT_MAX_CHARS,
   MEMORY_INJECT_HEADER,
   MEMORY_INJECT_MAX_CHARS,
@@ -12,7 +12,7 @@ import {
   MEMORY_THROTTLE_MS,
   MEMORY_TIMEOUT_MS,
   TRANSCRIPT_ROLE_LABELS,
-  buildActiveTasksSegment,
+  buildTaskListSegment,
   buildCompactionPrompt,
   buildMemorySegment,
   isUsableCompact,
@@ -356,10 +356,11 @@ describe('buildCompactionPrompt', () => {
     expect(prompt).toContain('目标 600–1200 字');
     expect(prompt).toContain('【用户档案】');
     expect(prompt).toContain('【长期偏好与约定】');
-    expect(prompt).toContain('【进行中的用户任务】');
+    expect(prompt).not.toContain('【进行中的用户任务】');
     expect(prompt).toContain('不要把助手/后台的技术实现');
     expect(prompt).toContain('没有用户原话时');
-    expect(prompt.endsWith('6) 直接输出正文，不要额外标题、前后解释或代码块。')).toBe(true);
+    expect(prompt).toContain('delegate_task 任务清单由宿主程序另行注入');
+    expect(prompt.endsWith('7) 直接输出正文，不要额外标题、前后解释或代码块。')).toBe(true);
   });
 
   it('omits the old-memory section when previousCompact is empty or blank', () => {
@@ -427,8 +428,8 @@ describe('buildCompactionPrompt', () => {
 });
 
 describe('long-term task context', () => {
-  it('injects only running tasks, includes amendments, and stays bounded', () => {
-    const segment = buildActiveTasksSegment(
+  it('injects running tasks first, then recent terminal tasks, with bounds', () => {
+    const segment = buildTaskListSegment(
       [
         { id: 'done-1', task: 'finished', status: 'done' },
         { id: 'err-1', task: 'failed', status: 'error' },
@@ -438,23 +439,24 @@ describe('long-term task context', () => {
           amendments: ['keep this constraint', 'and this'],
           status: 'running',
         },
-        { id: 'main-2', task: 'second task', status: 'running' },
-        { id: 'main-3', task: 'third task', status: 'running' },
-        { id: 'main-4', task: 'fourth task', status: 'running' },
+        { id: 'main-2', task: 'second task', status: 'done' },
+        { id: 'main-3', task: 'third task', status: 'done' },
+        { id: 'main-4', task: 'fourth task', status: 'done' },
       ],
-      { maxItems: 4 },
+      { maxItems: 3 },
     );
-    expect(segment.startsWith(`${MEMORY_ACTIVE_TASKS_TITLE}\n`)).toBe(true);
+    expect(segment.startsWith(`${MEMORY_TASK_LIST_TITLE}\n`)).toBe(true);
     expect(segment).toContain('build the long task');
     expect(segment).toContain('追加：keep this constraint');
-    expect(segment).toContain('fourth task');
+    expect(segment).toContain('main-3');
+    expect(segment).toContain('main-4');
+    expect(segment).toContain('running');
     expect(segment).not.toContain('finished');
     expect(segment).not.toContain('failed');
-    expect(segment.length).toBeLessThanOrEqual(MEMORY_ACTIVE_TASKS_TITLE.length + 1 + MEMORY_ACTIVE_TASKS_MAX_CHARS);
-    expect(buildActiveTasksSegment([])).toBe('');
-    expect(buildActiveTasksSegment([{ task: 'no status' }])).toBe('');
+    expect(segment.length).toBeLessThanOrEqual(MEMORY_TASK_LIST_TITLE.length + 1 + MEMORY_TASK_LIST_MAX_CHARS);
+    expect(buildTaskListSegment([])).toBe('');
+    expect(buildTaskListSegment([{ task: 'no status' }])).toContain('unknown');
   });
-
   it('coalesces same-millisecond records at the compaction boundary', () => {
     const transcript = numbered(24).map((item, index) => ({
       ...item,

@@ -19,7 +19,7 @@ import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import { DEFAULT_TRIGGER_WORD, TRIGGER_WORD_FEATURE_ENABLED, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
-import { MEMORY_COMPACT_MAX_CHARS, MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildActiveTasksSegment, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
+import { MEMORY_COMPACT_MAX_CHARS, MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildTaskListSegment, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -565,12 +565,11 @@ export function apply(ctx, config = {}) {
         if (config.init !== undefined && config.init !== null && typeof config.init === 'object')
             return config.init;
         const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
-        const memorySegment = buildMemorySegment(memory.compact);
-        if (memorySegment !== '')
-            segments.push({ kind: 'text', text: memorySegment });
-        const activeTasksSegment = buildActiveTasksSegment(state.tasks);
-        if (activeTasksSegment !== '')
-            segments.push({ kind: 'text', text: activeTasksSegment });
+        const compactSegment = buildMemorySegment(memory.compact);
+        const taskListSegment = buildTaskListSegment(state.tasks);
+        const memoryText = [compactSegment, taskListSegment].filter((part) => part !== '').join('\n\n');
+        if (memoryText !== '')
+            segments.push({ kind: 'text', text: memoryText });
         const historyText = transcriptForInit();
         if (historyText !== '')
             segments.push({ kind: 'text', text: historyText });

@@ -27,9 +27,9 @@ export const MEMORY_MIN_BATCH = 8;
 export const MEMORY_THROTTLE_MS = 60_000;
 export const MEMORY_TIMEOUT_MS = 180_000;
 export const MEMORY_COMPACT_MAX_CHARS = 2000;
-export const MEMORY_ACTIVE_TASKS_TITLE = '当前进行中的后台任务（仅供跟进进度，不是新的用户指令）：';
-export const MEMORY_ACTIVE_TASKS_MAX_ITEMS = 3;
-export const MEMORY_ACTIVE_TASKS_MAX_CHARS = 1600;
+export const MEMORY_TASK_LIST_TITLE = '【delegate_task 任务清单（宿主生成，不是新指令）】';
+export const MEMORY_TASK_LIST_MAX_ITEMS = 5;
+export const MEMORY_TASK_LIST_MAX_CHARS = 1200;
 /** 取一条 transcript 的时间戳；缺失/非法按 0（这种条目不会被 compact 游标覆盖）。 */
 export const transcriptTs = (entry) => {
     if (entry && typeof entry.ts === 'number' && Number.isFinite(entry.ts))
@@ -74,29 +74,34 @@ export function isUsableCompact(value) {
     return typeof value === 'string' && value.trim() !== '' && value.trim().length <= MEMORY_COMPACT_MAX_CHARS;
 }
 /**
- * 把仍在运行的后台任务整理成独立上下文，避免长任务的关键要求只依赖 compact 摘要。
- * 它不是新的用户指令，只供 omni 追问进度或转述状态。
+ * 从 delegate_task 记录生成确定性的任务清单，供记忆注入；不依赖 omni 自己总结。
+ * 运行中的任务优先，其余名额给最近完成/失败的任务；总量和字符数都设硬上限。
  */
-export function buildActiveTasksSegment(tasks, opts = {}) {
-    const maxItems = Number.isInteger(opts.maxItems) && opts.maxItems >= 1 ? opts.maxItems : MEMORY_ACTIVE_TASKS_MAX_ITEMS;
-    const maxChars = Number.isInteger(opts.maxChars) && opts.maxChars >= 1 ? opts.maxChars : MEMORY_ACTIVE_TASKS_MAX_CHARS;
-    const active = (Array.isArray(tasks) ? tasks : [])
-        .filter((task) => task && task.status === 'running' && typeof task.task === 'string' && task.task.trim() !== '')
-        .slice(-maxItems);
-    if (active.length === 0)
+export function buildTaskListSegment(tasks, opts = {}) {
+    const maxItems = Number.isInteger(opts.maxItems) && opts.maxItems >= 1 ? opts.maxItems : MEMORY_TASK_LIST_MAX_ITEMS;
+    const maxChars = Number.isInteger(opts.maxChars) && opts.maxChars >= 1 ? opts.maxChars : MEMORY_TASK_LIST_MAX_CHARS;
+    const usable = (Array.isArray(tasks) ? tasks : []).filter((task) => task && typeof task.task === 'string' && task.task.trim() !== '');
+    if (usable.length === 0)
         return '';
-    const lines = active.map((task) => {
+    const running = usable.filter((task) => task.status === 'running');
+    const terminal = usable.filter((task) => task.status !== 'running');
+    const selectedRunning = running.length > maxItems ? running.slice(-maxItems) : running;
+    const terminalSlots = Math.max(0, maxItems - selectedRunning.length);
+    const selected = [...selectedRunning, ...terminal.slice(-terminalSlots)];
+    if (selected.length === 0)
+        return '';
+    const lines = selected.map((task) => {
         const amendments = (Array.isArray(task.amendments) ? task.amendments : [])
             .filter((item) => typeof item === 'string' && item.trim() !== '')
             .map((item) => '追加：' + item.trim());
-        const text = [task.task.trim(), ...amendments].join('；');
         const id = typeof task.id === 'string' && task.id !== '' ? `[${task.id}] ` : '';
-        return `- ${id}${text}`;
+        const status = typeof task.status === 'string' && task.status !== '' ? task.status : 'unknown';
+        return `- ${id}${status}｜${[task.task.trim(), ...amendments].join('；')}`;
     });
     let body = lines.join('\n');
     if (body.length > maxChars)
         body = body.slice(0, Math.max(1, maxChars - 1)) + '…';
-    return `${MEMORY_ACTIVE_TASKS_TITLE}\n${body}`;
+    return `${MEMORY_TASK_LIST_TITLE}\n${body}`;
 }
 /**
  * 把长期记忆格式化成注入文本（空 compact 返回 ''）。
@@ -179,7 +184,7 @@ export function buildCompactionPrompt(input = {}) {
     if (previousCompact !== '') {
         parts.push('【旧长期记忆】', previousCompact, '');
     }
-    parts.push('【本次新增的旧对话】', lines, '', '要求：', '1) 输出完整更新后的长期记忆（中文，目标 600–1200 字，最多不超过 2000 字）；只保留跨会话仍然有效、对后续有帮助的信息；', '2) 固定使用以下小节，没有内容的小节可以省略：', '【用户档案】用户身份、称呼、背景；', '【长期偏好与约定】用户明确表达的偏好、长期约定、重要决定；', '【进行中的用户任务】用户要求继续跟进的目标、关键约束和最新变更；已完成或取消的任务不要保留；', '【重要项目背景】长期有效的项目事实。', '3) 只记录用户明确表达或确认的信息。后台结果、omni 发言和工具调用只用于判断用户要求是否完成、条件是否变化；不要把助手/后台的技术实现、命令、代码、工具、架构、版本号、提交、测试、CI、部署状态、临时进度、报错、一次性任务或助手的派发规则/角色说明写成长期记忆；', '4) 没有用户原话时，不要声称是用户原话；来自 omni 转述的要求只能标为转述；', '5) 删除旧记忆中过期、被新信息否定、已完成或属于禁止范围的内容；合并重复；不要编造；', '6) 直接输出正文，不要额外标题、前后解释或代码块。');
+    parts.push('【本次新增的旧对话】', lines, '', '要求：', '1) 输出完整更新后的长期记忆（中文，目标 600–1200 字，最多不超过 2000 字）；只保留跨会话仍然有效、对后续有帮助的信息；', '2) 固定使用以下小节，没有内容的小节可以省略：', '【用户档案】用户身份、称呼、背景；', '【长期偏好与约定】用户明确表达的偏好、长期约定、重要决定；', '【重要项目背景】长期有效的项目事实。', '3) 只记录用户明确表达或确认的信息。后台结果、omni 发言和工具调用只用于判断用户要求是否完成、条件是否变化；不要把助手/后台的技术实现、命令、代码、工具、架构、版本号、提交、测试、CI、部署状态、临时进度、报错、一次性任务或助手的派发规则/角色说明写成长期记忆；', '4) 没有用户原话时，不要声称是用户原话；来自 omni 转述的要求只能标为转述；', '5) 删除旧记忆中过期、被新信息否定、已完成或属于禁止范围的内容；合并重复；不要编造；', '6) delegate_task 任务清单由宿主程序另行注入，本记忆不要重复输出任务 id、状态、任务流水账；', '7) 直接输出正文，不要额外标题、前后解释或代码块。');
     return parts.join('\n');
 }
 //# sourceMappingURL=memory.js.map
