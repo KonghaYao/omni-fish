@@ -566,15 +566,12 @@ export function apply(ctx, config = {}) {
     const buildClientDeviceSegment = (device) => {
         if (device === null || typeof device !== 'object')
             return '';
-        const kind = device.kind === 'mobile' ? '手持设备（手机/平板）' : device.kind === 'desktop' ? '桌面浏览器/应用' : '';
+        const kind = device.kind === 'mobile' ? '手机/平板' : device.kind === 'desktop' ? '桌面' : '';
         const os = ['iOS', 'iPadOS', 'Android', 'macOS', 'Windows', 'Linux'].includes(device.os) ? device.os : '';
         const browser = ['Chrome', 'Safari', 'Edge', 'Firefox'].includes(device.browser) ? device.browser : '';
         const parts = [kind, os, browser].filter((part) => part !== '');
-        if (parts.length === 0)
-            return '';
-        return ('【用户端设备】摄像头和麦克风来自' +
-            parts.join('，') +
-            '；后台 agent/CUA 运行在 host 机器上，可能不是同一台设备。摄像头画面不是 host 桌面，用户可能手持设备走动；需要操作设备时先确认是哪台。');
+        // 只注入一行设备标签；设备边界规则已在系统提示词中，避免重复占上下文。
+        return parts.length === 0 ? '' : `【用户端】${parts.join(' / ')}（可能≠host）`;
     };
     const buildInit = (opts) => {
         if (config.init !== undefined && config.init !== null && typeof config.init === 'object')
