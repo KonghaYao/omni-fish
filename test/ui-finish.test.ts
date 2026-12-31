@@ -633,3 +633,19 @@ describe('收起/展开各自恢复上次位置', () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// 8. 已连接时点击 orb 进入消息详情，而不是结束通话。
+// ---------------------------------------------------------------------------
+
+describe('已连接时 orb 点击语义', () => {
+  it('opens message details on orb click when connected; ending the call stays on the main CTA', () => {
+    const text = sourceFile.text;
+    expect(text).toContain('const openDetailsFromOrb');
+    expect(text).toMatch(/if \(status\.connected\) \{[\s\S]*?openDetailsFromOrb\(\);/);
+    expect(text).toContain('setMessagesOpen(true)');
+    expect(text).toContain("? '查看消息详情'");
+    expect(text).toContain("? '点击进入消息详情'");
+    expect(text).toContain('onClick: onMainClick');
+  });
+});

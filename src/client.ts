@@ -2575,10 +2575,19 @@ void main() {
         });
       };
 
-      // 圆球是主操作：无论展开还是收起，点击 orb 都直接开始/结束通话；展开由右上角箭头负责。
+      // 未连接时点击 orb 开始/打开通话；已连接时点击 orb 进入消息详情，不再由 orb 结束通话。
+      // 结束通话只走底部“结束通话”按钮；折叠/展开只影响窗口形态。
+      const openDetailsFromOrb = () => {
+        if (collapsed) setCollapsedKeepingOrb(false);
+        setMessagesOpen(true);
+      };
       const onOrbClick = () => {
         if (Date.now() - lastOrbDragEndRef.current < 250) return;
         if (starting) return;
+        if (status.connected) {
+          openDetailsFromOrb();
+          return;
+        }
         onMainClick();
       };
 
@@ -3692,14 +3701,14 @@ void main() {
       const orbLocked = starting || (!connected && !startReady);
       const orbClickable = !orbLocked;
       const orbLabel = connected
-        ? '结束通话'
+        ? '查看消息详情'
         : startReady
           ? videoMode
             ? '开始视频通话'
             : '开始语音通话'
           : startBlockedReason || '正在检查通话状态…';
       const orbTitle = connected
-        ? '点击结束通话'
+        ? '点击进入消息详情'
         : startReady
           ? '点击开始通话'
           : startBlockedReason || '正在检查通话状态…';
