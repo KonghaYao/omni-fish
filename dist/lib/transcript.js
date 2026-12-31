@@ -102,4 +102,85 @@ export const dedupeAmendments = (task, amendments) => {
     }
     return out;
 };
+// ---------------------------------------------------------------------------
+// 用户原话保真：委派给主 agent / subagent 时附带最近的用户语音转写（ASR）。
+// 原始 task / amendments 仍只保存 omni 的 message，不在这里改写；这里只生成送达副本。
+// ---------------------------------------------------------------------------
+/** 一次委派最多带入多少条最近用户原话（ASR），以及 ASR 正文最多多少字符。 */
+export const DELEGATE_USER_SPEECH_MAX_ITEMS = 6;
+export const DELEGATE_USER_SPEECH_MAX_CHARS = 1200;
+export const USER_SPEECH_CONTEXT_TITLE = '【用户原话（ASR，仅供核对）】';
+export const USER_SPEECH_CONTEXT_NOTE = '以上为语音识别（ASR）文本，可能有错字；如果与 omni 的任务描述或总结不一致，以用户原话为准。';
+export const USER_SPEECH_CONTEXT_PENDING_NOTE = '（发送本委派时，用户最新的语音转写仍未到达；如果稍后补充原话，请以补充内容核对关键细节。）';
+export const USER_SPEECH_CONTEXT_PENDING_ONLY = '【用户原话（ASR）尚未到达】\n发送本委派时，用户最近的语音转写仍未就绪。以下任务由 omni 转述，可能遗漏细节；关键信息请核对用户原话。';
+/**
+ * 生成“最近用户原话（ASR）”上下文块。
+ *
+ * - 只读取 role=user 的 transcript 条目；不修改输入，不改原始 task/amendments；
+ * - 取最近 maxItems 条、正文总预算 maxChars 字符（标题/说明是固定开销）；
+ * - 已出现在 excludeTexts（任务/追加正文）里的原话不会再次带入；
+ * - pending 为 true 时带出“转写尚未到达”的提示，避免主 agent 以为 omni 的描述就是全部。
+ */
+export const buildUserSpeechContext = (transcript, opts = {}) => {
+    // 未给游标时使用 -1：没有 ts 或 ts=0 的用户原话也能进入第一次交付。
+    const afterTs = typeof opts.afterTs === 'number' && Number.isFinite(opts.afterTs) ? opts.afterTs : -1;
+    const maxItems = Number.isInteger(opts.maxItems) && opts.maxItems >= 1
+        ? opts.maxItems
+        : DELEGATE_USER_SPEECH_MAX_ITEMS;
+    const maxChars = Number.isFinite(opts.maxChars) && opts.maxChars >= 0
+        ? Math.floor(opts.maxChars)
+        : DELEGATE_USER_SPEECH_MAX_CHARS;
+    const excluded = new Set((opts.excludeTexts ?? []).map((value) => normalizeMessage(value)).filter((value) => value !== ''));
+    const candidates = [];
+    for (const entry of Array.isArray(transcript) ? transcript : []) {
+        if (!entry || entry.role !== 'user' || typeof entry.text !== 'string')
+            continue;
+        const text = normalizeMessage(entry.text);
+        if (text === '')
+            continue;
+        const ts = typeof entry.ts === 'number' && Number.isFinite(entry.ts) ? entry.ts : 0;
+        if (ts <= afterTs)
+            continue;
+        candidates.push({ text, ts });
+    }
+    if (candidates.length === 0) {
+        return { text: opts.pending === true ? USER_SPEECH_CONTEXT_PENDING_ONLY : '', throughTs: -1, selected: [] };
+    }
+    const throughTs = candidates.reduce((max, entry) => Math.max(max, entry.ts), 0);
+    const filtered = candidates.filter((entry) => {
+        for (const existing of excluded) {
+            if (existing.includes(entry.text))
+                return false;
+        }
+        return true;
+    });
+    const selected = [];
+    let used = 0;
+    for (let i = filtered.length - 1; i >= 0 && selected.length < maxItems; i--) {
+        const text = filtered[i].text;
+        const separator = selected.length === 0 ? 0 : 1;
+        const remaining = maxChars - used - separator;
+        if (remaining <= 0)
+            break;
+        if (text.length <= remaining) {
+            selected.unshift(text);
+            used += text.length + separator;
+            continue;
+        }
+        // 最新一条本身超预算时，保留它的开头；更早的条目不再强行塞入。
+        if (selected.length === 0) {
+            const clip = text.slice(0, Math.max(0, remaining - 1)).trimEnd();
+            if (clip !== '')
+                selected.unshift(clip + '…');
+        }
+        break;
+    }
+    if (selected.length === 0) {
+        return { text: opts.pending === true ? USER_SPEECH_CONTEXT_PENDING_ONLY : '', throughTs, selected: [] };
+    }
+    const parts = [USER_SPEECH_CONTEXT_TITLE, ...selected.map((text) => `- ${text}`), USER_SPEECH_CONTEXT_NOTE];
+    if (opts.pending === true)
+        parts.push(USER_SPEECH_CONTEXT_PENDING_NOTE);
+    return { text: parts.join('\n'), throughTs, selected };
+};
 //# sourceMappingURL=transcript.js.map

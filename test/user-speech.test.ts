@@ -88,6 +88,31 @@ describe('createUserSpeechTranscriber', () => {
     transcriber.dispose();
   });
 
+  it('reports pending transcription jobs while the provider is busy', async () => {
+    let release: ((value: { text: string }) => void) | undefined;
+    const texts: string[] = [];
+    const owner = {};
+    const transcriber = createUserSpeechTranscriber({
+      getService: () => ({
+        resolve: () => ({}),
+        transcribe: () =>
+          new Promise<{ text: string }>((resolve) => {
+            release = resolve;
+          }),
+      }),
+      onText: (text) => texts.push(text),
+    });
+
+    transcriber.push(owner, pcm(1200, 0.2));
+    transcriber.push(owner, pcm(900));
+    await vi.waitFor(() => expect(transcriber.pendingCount()).toBe(1));
+    await vi.waitFor(() => expect(typeof release).toBe('function'));
+    release?.({ text: '转写完成' });
+    await vi.waitFor(() => expect(transcriber.pendingCount()).toBe(0));
+    expect(texts).toEqual(['转写完成']);
+    transcriber.dispose();
+  });
+
   it('warns only once when the provider fails repeatedly', async () => {
     const warn = vi.fn();
     const owner = {};

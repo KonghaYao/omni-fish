@@ -25,7 +25,7 @@ MiniCPM-o 5.5 全双工全模态前台 + DeepSeek Harness（DSH）主 agent 后�
 
 ## 使用
 
-1. 本插件作为 DSH bundle 安装并启用后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起；不再占用右侧栏 tab）；首次进入会直接展开并显示设置页；未连接时点击圆球开始通话，已连接时点击圆球进入消息详情，结束通话用底部按钮；浮窗右下角 × 只收起浮窗；点右上角向上箭头展开浮窗，小球可拖动。源码目录安装前需确保 `dist/` 已构建（`pnpm install && pnpm build`）；`package.json` 的 `exports` / `main` 指向 `dist/`（Host `./dist/index.js`、client `./dist/client.js`），`files` 包含 `dist` 与 `src`；根目录 `index.js` 只是兼容旧宿主入口缓存的薄桥。
+1. 本插件作为 DSH bundle 安装并启用后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起；不再占用右侧栏 tab）；首次进入会直接展开并显示设置页；未连接时点击圆球开始通话，已连接时点击圆球进入消息详情，结束通话用底部按钮；展开态圆球右下角的 × 只收起浮窗，收起态不渲染；点右上角向上箭头展开浮窗，小球可拖动。源码目录安装前需确保 `dist/` 已构建（`pnpm install && pnpm build`）；`package.json` 的 `exports` / `main` 指向 `dist/`（Host `./dist/index.js`、client `./dist/client.js`），`files` 包含 `dist` 与 `src`；根目录 `index.js` 只是兼容旧宿主入口缓存的薄桥。
 2. 在「设置」填写 API Key（存 DSH 凭据库，默认凭据名 `MINICPM_O_API_KEY`）；可改 endpoint、音色、系统提示词。需要 CUA 时先全局安装 `agent-desktop` 并确认权限，再打开「CUA · 桌面操作」；开启后下一次通话的系统提示词会附带 CUA 指令。
 3. 点击「开始视频通话」即可开始实时对话。摄像头在桌面 Electron 壳中通常不可用，需用「在浏览器中打开」。
 4. 需要把桌面共享给 omni 时，打开通话栏的「屏幕共享」开关（Chrome/安全上下文下可用）；已连接的音频模式需先结束、以视频模式重新开始。

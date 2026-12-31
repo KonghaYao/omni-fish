@@ -583,20 +583,6 @@ window.__ModuleLoader__.load({
   opacity: .62; cursor: default; transform: none;
   box-shadow: 0 3px 10px rgba(37,99,235,.20);
 }
-.ofish-bottom-actions { display: flex; align-items: center; gap: 6px; }
-.ofish-bottom-actions .ofish-cta { flex: 1; width: auto; min-width: 0; }
-.ofish-bottom-close {
-  width: 30px; height: 30px; flex: 0 0 30px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
-  border-radius: 50%; background: var(--dsw-alias-bg-base,#fff);
-  color: var(--dsw-alias-label-secondary,#6b7280); cursor: pointer;
-}
-.ofish-bottom-close:hover {
-  color: var(--dsw-alias-state-error-primary,#d23f3f);
-  border-color: rgba(210,63,63,.35);
-  background: rgba(210,63,63,.06);
-}
 .ofish-spinner {
   width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
   border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
@@ -837,6 +823,19 @@ window.__ModuleLoader__.load({
 }
 .ofish-launcher-badge:hover { color: var(--ofish-accent,#2563eb); border-color: rgba(37,99,235,.24); }
 /* 展开箭头仅在鼠标悬停 orb / 键盘聚焦到 orb 区域时出现；收起态默认不干扰视觉。 */
+.ofish-orb-close {
+  position: absolute; right: -10px; bottom: -10px; z-index: 6;
+  width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(210,63,63,.32); border-radius: 50%;
+  background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-state-error-primary,#d23f3f);
+  box-shadow: 0 4px 12px rgba(15,23,42,.16); cursor: pointer;
+}
+.ofish-orb-close:hover {
+  color: #fff; background: var(--dsw-alias-state-error-primary,#d23f3f);
+  border-color: transparent;
+}
 .ofish-orb-wrap.is-launcher .ofish-launcher-badge {
   opacity: 0;
   pointer-events: none;
@@ -3692,6 +3691,23 @@ void main() {
                         setCollapsedKeepingOrb(false);
                     },
                 }, iconChevron(12))
+                : null, !collapsed
+                ? h('button', {
+                    type: 'button',
+                    className: 'ofish-orb-close',
+                    title: '关闭浮窗（不结束通话）',
+                    'aria-label': '关闭浮窗',
+                    onClick: (event) => {
+                        event.stopPropagation();
+                        setCollapsedKeepingOrb(true);
+                    },
+                    onPointerDown: (event) => event.stopPropagation(),
+                    onKeyDown: (event) => {
+                        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                            event.stopPropagation();
+                        }
+                    },
+                }, iconClose(13))
                 : null);
             const cameraDisabled = videoControlsLocked && !video;
             const cameraControl = h('div', { className: 'ofish-orb-control-wrap' + (video ? ' is-on' : '') }, h('button', {
@@ -3959,23 +3975,14 @@ void main() {
                     { value: 'hd', label: '高清' },
                 ],
                 onChange: setQuality,
-            }))), h('div', { className: 'ofish-bottom-actions' }, h('button', {
+            }))), h('button', {
                 type: 'button',
                 onClick: onMainClick,
                 disabled: starting || (!connected && !startReady),
                 'aria-busy': starting,
                 title: !connected && !startReady ? startBlockedReason : connected ? '结束通话' : undefined,
                 className: 'ofish-cta',
-            }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'), h('button', {
-                type: 'button',
-                className: 'ofish-bottom-close',
-                title: '关闭浮窗（不结束通话）',
-                'aria-label': '关闭浮窗',
-                onClick: (event) => {
-                    event.stopPropagation();
-                    setCollapsedKeepingOrb(true);
-                },
-            }, iconClose(14))));
+            }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'));
             // 底部通话栏高度（含错误提示行），摄像头小窗悬浮在它上方
             useEffect(() => {
                 const el = bottomBarRef.current;

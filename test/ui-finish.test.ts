@@ -651,18 +651,22 @@ describe('已连接时 orb 点击语义', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 9. 浮窗右下角关闭按钮：只收起浮窗，不结束通话。
+// 9. 展开态圆球右下角关闭按钮：收起浮窗、不结束通话；收起态不渲染。
 // ---------------------------------------------------------------------------
 
-describe('浮窗右下角关闭按钮', () => {
-  it('renders a bottom-right close button that collapses the window without ending the call', () => {
+describe('展开态圆球右下角关闭按钮', () => {
+  it('renders the close X only while expanded and collapses the window without ending the call', () => {
     const text = sourceFile.text;
-    expect(text).toContain('.ofish-bottom-actions');
-    expect(text).toContain('.ofish-bottom-close');
-    expect(text).toContain("className: 'ofish-bottom-close'");
+    expect(text).toContain('.ofish-orb-close');
+    expect(text).toContain("className: 'ofish-orb-close'");
     expect(text).toContain("title: '关闭浮窗（不结束通话）'");
     expect(text).toContain("'aria-label': '关闭浮窗'");
-    expect(text).toMatch(/className: 'ofish-bottom-close'[\s\S]*?setCollapsedKeepingOrb\(true\)/);
+    expect(text).toMatch(
+      /!collapsed\s*\? h\(\s*'button',\s*\{[\s\S]*?className: 'ofish-orb-close'[\s\S]*?setCollapsedKeepingOrb\(true\);/,
+    );
+    expect(text).toContain('right: -10px; bottom: -10px');
+    expect(text).not.toContain('.ofish-bottom-close');
+    expect(text).not.toContain("title: '结束通话'");
     expect(text).toContain("connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'");
   });
 });

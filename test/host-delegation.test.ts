@@ -35,6 +35,9 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 const clientRegistry = vi.hoisted(() => ({ instances: [] as any[] }));
+const missingFile = () => {
+  throw Object.assign(new Error('ENOENT: mocked test fs'), { code: 'ENOENT' });
+};
 
 vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/minicpm-client.js')>();
@@ -205,7 +208,8 @@ const createHarness = () => {
 let harness: Harness;
 
 beforeEach(() => {
-  fsMock.readFileSync.mockClear();
+  fsMock.readFileSync.mockReset();
+  fsMock.readFileSync.mockImplementation(missingFile);
   fsMock.statSync.mockClear();
   fsMock.readFile.mockClear();
   fsMock.writeFile.mockClear();
@@ -255,6 +259,17 @@ const delegateEvent = (toolCallId: string, message: string) => ({
 
 const emitDelegate = async (client: any, toolCallId: string, message: string) => {
   return client.onEvent(delegateEvent(toolCallId, message));
+};
+
+/** 重新装配插件并注入一份历史（用于模拟已有的用户 ASR transcript）。 */
+const restartWithHistory = (history: any) => {
+  harness.disposeAll();
+  (fsMock.readFileSync as any).mockImplementation((path: any) => {
+    if (String(path).endsWith('.omni-history.json')) return JSON.stringify(history);
+    return missingFile();
+  });
+  harness = createHarness();
+  apply(harness.ctx, { endpoint: 'wss://example.invalid/realtime' });
 };
 
 describe('host delegate_task 事件流', () => {
@@ -401,5 +416,104 @@ describe('host delegate_task 事件流', () => {
       status: 'error',
       error: '没有可用的主 agent（主窗口会话未开启）',
     });
+  });
+  it('主任务新建/追加：带上最近用户原话，追加时不重复注入，原始 task/amendments 不被改写', async () => {
+    restartWithHistory({
+      version: 1,
+      savedAt: 1,
+      transcript: [
+        { role: 'user', text: '明天七点开会', ts: 100 },
+        { role: 'assistant', text: '好的', ts: 150 },
+        { role: 'user', text: '记得带电脑', ts: 200 },
+      ],
+      tasks: [],
+      taskSeq: 0,
+      mainTaskId: null,
+    });
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '帮我安排一下');
+    const first = exact.steer.mock.calls[0][0].content[0].text;
+    expect(first).toContain('帮我安排一下');
+    expect(first).toContain('【用户原话（ASR，仅供核对）】');
+    expect(first).toContain('- 明天七点开会');
+    expect(first).toContain('- 记得带电脑');
+    expect(first).toContain('以用户原话为准');
+
+    await emitDelegate(client, 'call-2', '再加一个条件');
+    const second = exact.steer.mock.calls[1][0].content[0].text;
+    expect(second).toContain('再加一个条件');
+    expect(second).not.toContain('【用户原话（ASR，仅供核对）】');
+    expect(second).not.toContain('明天七点开会');
+
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({
+      id: 'main-1',
+      kind: 'main',
+      task: '帮我安排一下',
+      amendments: 1,
+    });
+  });
+
+  it('独立执行：subagent 收到用户原话上下文，任务原文保持原样', async () => {
+    restartWithHistory({
+      version: 1,
+      savedAt: 1,
+      transcript: [{ role: 'user', text: '会议定在周五下午', ts: 100 }],
+      tasks: [],
+      taskSeq: 0,
+      mainTaskId: null,
+    });
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    let promptText = '';
+    const subagents = {
+      getProvider: (name: string) => (name === 'spawn' ? {} : undefined),
+      startActivation: vi.fn(async (options: any) => {
+        promptText = options.prompt?.[0]?.text ?? '';
+        return {
+          childId: 'child-1',
+          name: 'child',
+          result: Promise.resolve({ output: [{ type: 'text', text: '完成' }] }),
+          dispose: vi.fn(),
+        };
+      }),
+    };
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '独立执行：安排会议');
+    expect(promptText).toContain('【omni 委派 · 独立执行 task-1】');
+    expect(promptText).toContain('独立执行：安排会议');
+    expect(promptText).toContain('【用户原话（ASR，仅供核对）】');
+    expect(promptText).toContain('- 会议定在周五下午');
+
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({
+      id: 'task-1',
+      kind: 'standalone',
+      task: '独立执行：安排会议',
+      status: 'done',
+    });
+  });
+  it('任务正文已经包含用户原话时，不重复附带 ASR 上下文', async () => {
+    restartWithHistory({
+      version: 1,
+      savedAt: 1,
+      transcript: [{ role: 'user', text: '明天七点开会', ts: 100 }],
+      tasks: [],
+      taskSeq: 0,
+      mainTaskId: null,
+    });
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '提醒我明天七点开会');
+    const delivery = exact.steer.mock.calls[0][0].content[0].text;
+    expect(delivery).toContain('提醒我明天七点开会');
+    expect(delivery).not.toContain('【用户原话（ASR，仅供核对）】');
   });
 });

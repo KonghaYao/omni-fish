@@ -250,6 +250,9 @@ export function createUserSpeechTranscriber(options) {
         reset() {
             segmenters = new WeakMap();
         },
+        pendingCount() {
+            return pendingJobs;
+        },
         dispose() {
             if (disposed)
                 return;

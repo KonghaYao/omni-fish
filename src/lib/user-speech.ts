@@ -194,6 +194,8 @@ export interface UserSpeechTranscriber {
   drop(owner: object): void;
   /** 丢弃全部缓冲（重新开始通话时调用；不会中断已在进行的转写）。 */
   reset(): void;
+  /** 当前排队/转写中的用户语音句数；用于委派时提示 ASR 可能尚未到达。 */
+  pendingCount(): number;
   /** 插件卸载：丢弃缓冲并取消在途转写。 */
   dispose(): void;
 }
@@ -282,6 +284,9 @@ export function createUserSpeechTranscriber(options: UserSpeechTranscriberOption
     },
     reset() {
       segmenters = new WeakMap();
+    },
+    pendingCount() {
+      return pendingJobs;
     },
     dispose() {
       if (disposed) return;

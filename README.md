@@ -17,7 +17,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆 compact → 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；手动触发接口 `POST /api/omni-fish/v4/compact`。
-- **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。
+- **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。委派时会把最近已转写的用户原话附加到送达主 agent/subagent 的任务文本后（ASR 仅供参考，和 omni 描述不一致时以用户原话为准），并避免重复注入；需要 provider 已准备模型。
 - **静音模式**：展开浮窗后可点圆球旁的「静音」按钮关闭 omni 的语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击徽标可取消静音。此模式只静音 omni 输出，麦克风仍可继续听你说话。
 - **清晰的界面**：顶部居中的 omni-fish 浮窗（可拖动到其他位置）。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒没有新的回应/动态则自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现；首次进入直接展开并显示设置页；收起、展开各自恢复到该状态上次的位置，切换时不会互相覆盖。摄像头与屏幕共享是圆球旁的悬浮控件；消息详情（任务列表 + 完整 transcript）和设置分别是可独立打开的卡片，不再占用右侧栏 tab；卡片按窗口左右剩余空间自适应，打开/关闭不会移动浮窗位置，两个同时打开时上下堆叠。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
@@ -77,7 +77,7 @@ flowchart LR
    dsh plugin --profile <your-profile> add /path/to/omni-fish
    ```
 2. 启用 `@konghaoyao/omni-fish` bundle（如需要重启/重载插件）。
-3. 打开某个会话后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起）；首次进入（没有浮窗 localStorage 偏好）时会自动展开并直接显示设置页，完成服务连接后再收起。未连接时点击圆球开始通话；已连接时点击圆球进入消息详情，结束通话点击底部「结束通话」按钮；浮窗右下角的 × 只关闭/收起浮窗，不结束通话。悬停圆球后点击右上角的向上箭头展开浮窗；小球可拖动。
+3. 打开某个会话后，Web GUI 顶部居中会出现 **omni-fish** 小圆球（默认收起）；首次进入（没有浮窗 localStorage 偏好）时会自动展开并直接显示设置页，完成服务连接后再收起。未连接时点击圆球开始通话；已连接时点击圆球进入消息详情；圆球右下角的 × 仅浮窗展开时显示，点击收起浮窗、不结束通话；收起态不渲染。结束通话仍点底部「结束通话」按钮。悬停圆球后点击右上角的向上箭头展开浮窗；小球可拖动。
 
 > 依赖 `ws`：插件装好后 `node_modules/ws` 会被解析；如果宿主没有，Host 会回退到 DSH 安装目录里的 `ws`。
 
@@ -137,7 +137,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 ## 使用
 
-1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，未连接时点击顶部居中的 **omni-fish** 小圆球开始通话；已连接时点击圆球进入消息详情，结束通话用底部按钮；点圆球右上角的向上箭头展开消息/设置浮窗；浮窗右下角 × 用来关闭浮窗（不结束通话）。
+1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，未连接时点击顶部居中的 **omni-fish** 小圆球开始通话；已连接时点击圆球进入消息详情，结束通话用底部按钮；点圆球右上角的向上箭头展开消息/设置浮窗；展开后圆球右下角有 ×，点击仅收起浮窗。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
 4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。展开浮窗后可用圆球旁的「静音」开关关闭 omni 语音输出，静音时左上角会显示红叉 + 声音图标。

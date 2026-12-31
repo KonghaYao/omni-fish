@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { MiniCpmClient, loadWsModule } from './lib/minicpm-client.js';
 import { delegateTaskToolFor } from './lib/tools.js';
-import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS, taskMatchesMessage, isDuplicateTranscriptEntry, mergeAssistantTranscriptChunks, toolCallTranscriptText, dedupeTranscriptList, omniStandaloneText, dedupeAmendments, } from './lib/transcript.js';
+import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS, taskMatchesMessage, isDuplicateTranscriptEntry, mergeAssistantTranscriptChunks, toolCallTranscriptText, dedupeTranscriptList, omniStandaloneText, dedupeAmendments, buildUserSpeechContext, } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
@@ -243,6 +243,7 @@ export function apply(ctx, config = {}) {
                     return {
                         ...t,
                         amendments,
+                        speechThrough: typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
                         pending: 0,
                         activation: null,
                         controller: null,
@@ -457,6 +458,7 @@ export function apply(ctx, config = {}) {
             error: t.error,
             childId: t.childId,
             childName: t.childName,
+            speechThrough: typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
         })),
         taskSeq: state.taskSeq,
         mainTaskId: state.mainTaskId,
@@ -835,6 +837,9 @@ export function apply(ctx, config = {}) {
             progress: '',
             startedAt: Date.now(),
             finishedAt: null,
+            // 已送达主 agent 的最新用户原话（ASR）时间戳；只用于追加委派时避免重复注入，
+            // 不参与 task/amendments 的存储与去重。
+            speechThrough: -1,
             result: '',
             error: null,
             pending: 0,
@@ -1143,6 +1148,29 @@ export function apply(ctx, config = {}) {
         scheduleHistoryWrite();
         return { ok: true, task_id: entry.id, delivered: true, via: 'standalone_append' };
     };
+    // 生成“用户原话（ASR）”上下文并附在委派送达文本末尾。原始 task/amendments 不变；
+    // speechThrough 是独立的送达游标，任务追加时只带新增的用户原话，避免重复/无界膨胀。
+    const buildDelegateDelivery = (entry, message) => {
+        const through = typeof entry?.speechThrough === 'number' && Number.isFinite(entry.speechThrough) ? entry.speechThrough : -1;
+        const context = buildUserSpeechContext(state.transcript, {
+            afterTs: through,
+            excludeTexts: [entry?.task, ...(Array.isArray(entry?.amendments) ? entry.amendments : []), message],
+            pending: userSpeech.pendingCount() > 0,
+        });
+        return {
+            text: context.text === '' ? message : `${message}\n\n${context.text}`,
+            throughTs: context.throughTs,
+        };
+    };
+    const commitDelegateSpeech = (entry, throughTs) => {
+        if (!entry || typeof throughTs !== 'number' || !Number.isFinite(throughTs))
+            return;
+        const current = typeof entry.speechThrough === 'number' && Number.isFinite(entry.speechThrough) ? entry.speechThrough : -1;
+        if (throughTs <= current)
+            return;
+        entry.speechThrough = throughTs;
+        scheduleHistoryWrite();
+    };
     const handleDelegateTask = async (ev) => {
         let args = {};
         try {
@@ -1212,7 +1240,9 @@ export function apply(ctx, config = {}) {
                 if (!Array.isArray(entry.pendingToolCalls))
                     entry.pendingToolCalls = [];
                 entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
-                bridge.steerNow(mainAgent, message, { taskId: entry.id, mode: 'main' });
+                const speech = buildDelegateDelivery(entry, message);
+                bridge.steerNow(mainAgent, speech.text, { taskId: entry.id, mode: 'main' });
+                commitDelegateSpeech(entry, speech.throughTs);
                 scheduleHistoryWrite();
                 return;
             }
@@ -1243,6 +1273,7 @@ export function apply(ctx, config = {}) {
             const subagents = getSubagents();
             if (!subagents)
                 throw new Error('subagent 服务不可用');
+            const speech = buildDelegateDelivery(entry, message);
             if (created) {
                 if (typeof subagents.startActivation !== 'function')
                     throw new Error('当前 DSH 不支持 subagent startActivation');
@@ -1251,7 +1282,7 @@ export function apply(ctx, config = {}) {
                 const run = await subagents.startActivation({
                     provider: pickSubagentProvider(subagents),
                     label: message.replace(/\s+/g, ' ').slice(0, 40),
-                    prompt: [{ type: 'text', text: omniStandaloneText(entry, message) }],
+                    prompt: [{ type: 'text', text: omniStandaloneText(entry, speech.text) }],
                     parent: mainAgent,
                     signal: controller.signal,
                     delivery: 'caller',
@@ -1259,6 +1290,7 @@ export function apply(ctx, config = {}) {
                 entry.childId = run.childId;
                 entry.childName = run.name;
                 entry.activation = run;
+                commitDelegateSpeech(entry, speech.throughTs);
                 const result = await run.result;
                 resultText = subagentOutputText(result);
                 if (resultText === '' && result && result.diagnostic)
@@ -1279,7 +1311,8 @@ export function apply(ctx, config = {}) {
                 entry.waiter = waiter;
                 const controller = entry.controller || new AbortController();
                 entry.controller = controller;
-                await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: omniStandaloneText(entry, message) }], { signal: controller.signal });
+                await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: omniStandaloneText(entry, speech.text) }], { signal: controller.signal });
+                commitDelegateSpeech(entry, speech.throughTs);
                 waiter.watchIdle();
                 const text = await waiter.done;
                 entry.waiter = null;
