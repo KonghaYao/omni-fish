@@ -25,6 +25,8 @@ window.__ModuleLoader__.load({
         const FLOAT_NARROW_WIDTH = 1180;
         const FLOAT_EDGE_MARGIN = 8;
         const FLOAT_CARD_GAP = 14;
+        // 浮窗重挂载（面板重新打开）时先沿用最近一次 /status 快照，避免上下文用量短暂归零。
+        let lastStatusSnapshot = null;
         const USER_LINE_MS = 4000;
         const describeClientDevice = () => {
             const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
@@ -509,6 +511,14 @@ window.__ModuleLoader__.load({
 .ofish-context.is-high .ofish-context-percent { color: #b45309; }
 .ofish-context.is-critical .ofish-context-percent { color: #b91c1c; }
 .ofish-context-meta { font-size: 10px; line-height: 1.35; color: var(--dsw-alias-label-secondary,#6b7280); font-variant-numeric: tabular-nums; }
+/* 主窗口：位于最新回复与底部通话栏（结束通话按钮）之间，按窗口宽度自适应。 */
+.ofish-context--main {
+  width: auto; max-width: none; min-width: 0;
+  margin: 0 10px 8px; padding: 8px 10px 7px;
+  border-radius: 12px;
+}
+.ofish-context--main .ofish-context-head { gap: 8px; }
+.ofish-context--main .ofish-context-meta { overflow-wrap: anywhere; }
 
 /* ---------- 任务列表 ---------- */
 .ofish-tasks {
@@ -918,26 +928,22 @@ window.__ModuleLoader__.load({
   transform: rotate(180deg) scale(1);
 }
 .ofish-orb-wrap.is-launcher { touch-action: none; user-select: none; }
-
-/* 静音模式：左上角红叉 + 声音图标提示，不抢占 orb 的点击/拖动。 */
-.ofish-mute-badge {
-  position: absolute; left: 2px; top: 2px; z-index: 6;
-  width: 26px; height: 26px; padding: 0;
+/* 收起态左上角的后台任务数量角标：与右上角展开按钮分开，且不拦截 orb 的点击/拖动。 */
+.ofish-launcher-task-badge {
+  position: absolute; top: 2px; left: 2px; z-index: 4;
+  min-width: 20px; height: 20px;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%;
-  border: 1px solid rgba(220,38,38,.28);
-  background: var(--dsw-alias-bg-base,#fff);
-  color: var(--dsw-alias-label-secondary,#6b7280);
-  box-shadow: 0 2px 8px rgba(15,23,42,.18);
-  cursor: pointer;
-}
-.ofish-mute-badge:hover { border-color: rgba(220,38,38,.5); color: var(--dsw-alias-label-primary,#1f2329); }
-.ofish-mute-badge-x {
-  position: absolute; right: -3px; top: -3px;
-  width: 14px; height: 14px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: #fff; color: #dc2626;
-  box-shadow: 0 1px 3px rgba(15,23,42,.18);
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.72);
+  background: linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(37,99,235,.32);
+  font-size: 10.5px; font-weight: 650; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
 }
 
 /* 用户/委派文本：作为浮窗外的一行短暂字幕，不参与浮窗尺寸，不抢占 orb 的点击与拖动。 */
@@ -1105,7 +1111,6 @@ window.__ModuleLoader__.load({
             d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
         }), h('circle', { cx: 12, cy: 12, r: 3 })));
         const iconClose = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M6 6l12 12M18 6L6 18' })));
-        const iconSpeaker = (size) => svg(size || 16, h(React.Fragment, null, h('path', { d: 'M4 9.5h3.2L12 6v12l-4.8-3.5H4z' }), h('path', { d: 'M15 9a4.2 4.2 0 0 1 0 6' }), h('path', { d: 'M17.5 6.5a7.6 7.6 0 0 1 0 11' })));
         const iconLock = (size) => svg(size || 12, h(React.Fragment, null, h('rect', { x: 4, y: 10, width: 16, height: 11, rx: 2 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3' })));
         // ---- orb 内部极光丝带：Canvas 2D 绘制（液态丝带，接近参考图的白色玻璃球） ----
         const ORB_PALETTES = {
@@ -2188,7 +2193,7 @@ void main() {
                 cua: false,
                 cuaAvailable: false,
             });
-            const [status, setStatus] = useState({
+            const [status, setStatus] = useState(() => lastStatusSnapshot ?? {
                 status: 'idle',
                 connected: false,
                 endpoint: false,
@@ -2197,7 +2202,7 @@ void main() {
                 context: null,
                 lastError: null,
             });
-            const [statusLoaded, setStatusLoaded] = useState(false);
+            const [statusLoaded, setStatusLoaded] = useState(lastStatusSnapshot !== null);
             const [callSessionId, setCallSessionId] = useState('');
             const [callVideoMode, setCallVideoMode] = useState(false);
             const [configLoaded, setConfigLoaded] = useState(false);
@@ -2224,8 +2229,6 @@ void main() {
             // ---- 音视频（麦克风/摄像头/播放） ----
             const [avError, setAvError] = useState(null);
             const [speaking, setSpeaking] = useState(false);
-            const [soundMuted, setSoundMuted] = useState(false);
-            const soundMutedRef = useRef(false);
             const speakingTimerRef = useRef(null);
             const [cameraOn, setCameraOn] = useState(false);
             const [cameraFacing, setCameraFacing] = useState('user');
@@ -2330,6 +2333,7 @@ void main() {
                         .then((r) => (r.ok ? r.json() : null))
                         .then((s) => {
                         if (alive && s && typeof s === 'object' && !Array.isArray(s)) {
+                            lastStatusSnapshot = s;
                             setStatus(s);
                             setStatusLoaded(true);
                         }
@@ -2348,6 +2352,7 @@ void main() {
                     .then((r) => (r.ok ? r.json() : null))
                     .then((s) => {
                     if (s && typeof s === 'object' && !Array.isArray(s)) {
+                        lastStatusSnapshot = s;
                         setStatus(s);
                         setStatusLoaded(true);
                     }
@@ -2579,39 +2584,11 @@ void main() {
                 if (!AC)
                     return;
                 if (!playRef.current)
-                    playRef.current = { ctx: new AC(), nextTime: 0, analyser: null, gain: null };
+                    playRef.current = { ctx: new AC(), nextTime: 0, analyser: null };
                 const p = playRef.current;
                 if (p.ctx.state === 'suspended')
                     p.ctx.resume().catch(() => { });
-                // 播放链路：source → master gain（静音模式置 0）→ AnalyserNode → destination。
-                // gain 放在分析节点前，静音时 orb 也不再对声音做播放侧响应；不修改播放时序。
-                if (!p.gain) {
-                    try {
-                        const gain = p.ctx.createGain();
-                        gain.gain.value = soundMutedRef.current ? 0 : 1;
-                        p.gain = gain;
-                        if (!p.analyser) {
-                            try {
-                                const analyser = p.ctx.createAnalyser();
-                                analyser.fftSize = 512;
-                                analyser.smoothingTimeConstant = 0.6;
-                                analyser.connect(p.ctx.destination);
-                                p.analyser = analyser;
-                                audioMeterRef.current.play = analyser;
-                            }
-                            catch {
-                                p.analyser = null;
-                            }
-                        }
-                        if (p.analyser)
-                            gain.connect(p.analyser);
-                        else
-                            gain.connect(p.ctx.destination);
-                    }
-                    catch {
-                        p.gain = null;
-                    }
-                }
+                // 播放链路：source → AnalyserNode → destination（orb 仍响应播放侧声音）。
                 if (!p.analyser) {
                     try {
                         const analyser = p.ctx.createAnalyser();
@@ -2635,9 +2612,7 @@ void main() {
                     ch[i] = dv.getInt16(i * 2, true) / 32768;
                 const src = p.ctx.createBufferSource();
                 src.buffer = buffer;
-                if (p.gain)
-                    src.connect(p.gain);
-                else if (p.analyser)
+                if (p.analyser)
                     src.connect(p.analyser);
                 else
                     src.connect(p.ctx.destination);
@@ -2657,20 +2632,6 @@ void main() {
                         return;
                     setSpeaking(false);
                 }, remaining);
-            };
-            const toggleSoundMuted = () => {
-                const next = !soundMutedRef.current;
-                soundMutedRef.current = next;
-                setSoundMuted(next);
-                const p = playRef.current;
-                if (p && p.gain) {
-                    try {
-                        p.gain.gain.value = next ? 0 : 1;
-                    }
-                    catch {
-                        /* 忽略 */
-                    }
-                }
             };
             const stopPlayback = () => {
                 if (speakingTimerRef.current) {
@@ -3622,7 +3583,8 @@ void main() {
             const contextSourceLabel = contextInfo && contextInfo.source === 'server' ? '模型 metrics' : '本地估算';
             const contextBusy = contextInfo && (contextInfo.compacting === true || contextInfo.rotating === true);
             const contextMeter = h('div', {
-                className: 'ofish-context' + (contextPercent >= 92 ? ' is-critical' : contextPercent >= 80 ? ' is-high' : ''),
+                className: 'ofish-context ofish-context--main' +
+                    (contextPercent >= 92 ? ' is-critical' : contextPercent >= 80 ? ' is-high' : ''),
                 title: contextInfo
                     ? `上下文 ${contextPercentLabel}% · ${formatContextTokens(contextUsed)} / ${formatContextTokens(contextCapacity)} token（${contextSourceLabel}）`
                     : '等待模型上报上下文用量',
@@ -3972,23 +3934,14 @@ void main() {
                     WebkitClipPath: 'circle(50% at 50% 50%)',
                     borderRadius: '50%',
                 },
-            }, h(OrbCanvas, { state: orbState })), soundMuted
-                ? h('button', {
-                    type: 'button',
-                    className: 'ofish-mute-badge',
-                    title: '静音模式：omni 声音已关闭，点击取消静音',
-                    'aria-label': '静音模式：omni 声音已关闭，点击取消静音',
-                    onClick: (event) => {
-                        event.stopPropagation();
-                        toggleSoundMuted();
-                    },
-                    onPointerDown: (event) => event.stopPropagation(),
-                    onKeyDown: (event) => {
-                        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-                            event.stopPropagation();
-                        }
-                    },
-                }, h('span', { className: 'ofish-mute-badge-speaker' }, iconSpeaker(14)), h('span', { className: 'ofish-mute-badge-x' }, iconClose(9)))
+            }, h(OrbCanvas, { state: orbState })), collapsed && runningTasks.length > 0
+                ? h('span', {
+                    className: 'ofish-launcher-task-badge',
+                    role: 'status',
+                    'aria-live': 'polite',
+                    'aria-label': runningTasks.length + ' 个后台任务正在运行',
+                    title: runningTasks.length + ' 个后台任务正在运行',
+                }, runningTasks.length)
                 : null, collapsed
                 ? h('button', {
                     type: 'button',
@@ -4051,14 +4004,6 @@ void main() {
                 disabled: screenDisabled,
                 onClick: () => toggleScreen(!screenOn),
             }, iconScreen(16)), h('span', { className: 'ofish-orb-control-label' }, '屏幕共享'));
-            const soundControl = h('div', { className: 'ofish-orb-control-wrap' + (soundMuted ? ' is-on' : '') }, h('button', {
-                type: 'button',
-                className: 'ofish-orb-control' + (soundMuted ? ' is-on' : ''),
-                'aria-label': soundMuted ? '取消静音' : '静音',
-                'aria-pressed': soundMuted,
-                title: soundMuted ? '取消静音，恢复 omni 声音' : '静音模式：关闭 omni 的语音播放',
-                onClick: toggleSoundMuted,
-            }, iconSpeaker(16)), h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '取消静音' : '静音'));
             // 卡片只做侧边弹层，不再通过移动窗口来给卡片腾空间；窗口位置始终由用户/默认锚点决定。
             const cardsVisible = !collapsed && (messagesOpen || settingsOpen);
             const cardsStacked = cardsVisible && !narrowLayout && messagesOpen && settingsOpen;
@@ -4094,7 +4039,7 @@ void main() {
                 }, h('span', { className: 'ofish-user-line-label' }, userLine.label), h('span', { className: 'ofish-user-line-text' }, userLine.text))
                 : null;
             const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed
-                ? h('div', { className: 'ofish-orb-controls' }, cameraControl, cameraFacingControl, screenControl, soundControl)
+                ? h('div', { className: 'ofish-orb-controls' }, cameraControl, cameraFacingControl, screenControl)
                 : null), !collapsed && singleCamera
                 ? h('div', { className: 'ofish-camera-hint', id: 'ofish-camera-hint', role: 'status' }, '当前设备只有一个摄像头，无法切换前/后摄')
                 : null, !collapsed
@@ -4117,7 +4062,7 @@ void main() {
                 : emptyState;
             const chatPane = h('div', { className: 'ofish-chat ofish-chat--center ofish-float-chat' }, h('div', { className: 'ofish-chat-group' }, orbArea, collapsed ? null : latestReplyBlock));
             const emptyMessages = h('div', { className: 'ofish-empty' }, h('div', { className: 'ofish-empty-icon' }, iconChat(20)), h('div', { className: 'ofish-empty-title' }, '暂无消息'), h('div', { className: 'ofish-empty-desc' }, 'omni 的对话、委派任务与 agent 结果都会显示在这里。'));
-            const messagesPane = h('div', { className: 'ofish-chat' }, contextMeter, taskList, rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages);
+            const messagesPane = h('div', { className: 'ofish-chat' }, taskList, rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages);
             const settingsPane = h('div', { className: 'ofish-settings ofish-scroll' }, h(Section, {
                 title: '服务连接',
                 extra: h('span', { className: 'ofish-tag' + (config.hasKey ? ' is-ok' : '') }, config.hasKey ? '已配置' : '未配置'),
@@ -4352,7 +4297,7 @@ void main() {
                         transform: 'none',
                     }
                     : undefined,
-            }, h('div', { className: 'ofish-window-shell' }, !collapsed ? topBar : null, chatPane, !collapsed ? bottomBar : null, cameraOn
+            }, h('div', { className: 'ofish-window-shell' }, !collapsed ? topBar : null, chatPane, !collapsed ? contextMeter : null, !collapsed ? bottomBar : null, cameraOn
                 ? h('div', {
                     className: 'ofish-cam-preview',
                     style: { bottom: previewBottom + 'px' },

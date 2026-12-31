@@ -6,7 +6,6 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 
 ## 功能
 
-- 静音模式：圆球旁「静音」开关关闭 omni 语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击可取消；麦克风仍保持聆听。
 - 语音触发词（软性）：曾提供单独开关与词（默认关闭、默认 omni、约 30 秒窗口）；因提示词约束无效，已按 issue #1 临时隐藏，待本地硬门控实现后恢复。
 - 浮窗形态：**圆球**（通话主体，保留原有动效，随声音音量/频率轻微放大）、摄像头、前摄/后摄选择与屏幕共享悬浮控件、**消息详情**独立卡片（紧凑后台任务面板 + 扁平 transcript 时间线）和**设置**独立卡片；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒无新回应/动态则自动消失），向上箭头仅悬停/键盘聚焦时出现。
 - 实时语音/视频对话：麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音播放；MiniCPM-o 5.5 semantic-v5 协议。
@@ -19,7 +18,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
   - 重复委派即时合并：完全相同的 `delegate_task` 不再重复 steer/transcript/pending；如果当前会话有挂起 tool call，立即回「已在后台处理中」的 interim tool_result；首个调用继续等最终结果。不同文本仍按追加投递。新会话会清理旧会话的 pending tool call。
   - 主任务/兼容独立任务的最终结果都通过这次 `delegate_task` 的 `input.tool_result` 返回（带 `[task_id: <task_id>]`）；主任务等待期间 omni 可继续对话。主任务的结果由 DSH 主 agent 调用宿主注册的 `omni_reply` 工具（参数 `text` / 可选 `task_id`）主动回复；不调用工具时只提醒/延迟兜底，不自动转发 assistant 文本。
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
-- CUA 桌面操作：设置页「CUA · 桌面操作」开关；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时不注册；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。
+- CUA 桌面操作：设置页「CUA · 桌面操作」开关，默认关闭；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时由 `when` 条件隐藏、不暴露；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
 - 对话历史持久化（`.omni-history.json`）；新会话不注入原始对话，只注入 system prompt、compact 与衔接提示。
 - 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。

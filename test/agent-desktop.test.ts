@@ -42,6 +42,13 @@ describe('agent-desktop CUA bridge', () => {
     expect(CUA_SYSTEM_PROMPT).toContain('敏感内容');
   });
 
+  it('prompt limits CUA to explicit user requests and stops immediately on request', () => {
+    expect(CUA_SYSTEM_PROMPT).toContain('用户有时不希望后台操作电脑');
+    expect(CUA_SYSTEM_PROMPT).toContain('只在用户当前明确要求时操作');
+    expect(CUA_SYSTEM_PROMPT).toContain('不主动接管或反复操作');
+    expect(CUA_SYSTEM_PROMPT).toContain('立即停止并交回用户本人检查');
+  });
+
   it('tool definition is a single command interface with stdin support', () => {
     expect(AGENT_DESKTOP_TOOL.name).toBe('agent_desktop');
     expect(AGENT_DESKTOP_TOOL.parameters.required).toEqual(['command']);

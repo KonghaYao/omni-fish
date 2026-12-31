@@ -16,7 +16,12 @@ import {
   isUsableCompact,
   selectCompactionCandidates,
 } from '../src/lib/memory.js';
-import { CONTEXT_COMPACT_RATIO, DEFAULT_CONTEXT_TOKENS, contextPercent } from '../src/lib/context-usage.js';
+import {
+  CONTEXT_COMPACT_RATIO,
+  DEFAULT_CONTEXT_TOKENS,
+  contextPercent,
+  estimateInitTokens,
+} from '../src/lib/context-usage.js';
 
 /**
  * Omni 上下文的纯虚拟模拟测试。
@@ -348,7 +353,14 @@ const statusOf = async () => {
     connected: boolean;
     transcript: Array<Record<string, any>>;
     tasks: Array<Record<string, any>>;
-    context: { percent: number; compacting: boolean; rotating: boolean };
+    context: {
+      percent: number;
+      compacting: boolean;
+      rotating: boolean;
+      source: 'local' | 'server';
+      usedTokens: number;
+      capacityTokens: number;
+    };
     memory: {
       compacted: boolean;
       compactChars: number;
@@ -919,5 +931,131 @@ describe('虚拟 Omni 会话与长时模拟', () => {
 
     const stored = JSON.parse(fsMock.files.get(MEMORY_PATH)!);
     expect(stored).toMatchObject({ compact: '旧长期记忆', compactedThrough: 50 });
+  });
+
+  it('停止后立即开始新通话：先收尾上一通 compact，新 init 带上记忆，本地基线不再只算 system', async () => {
+    vi.useFakeTimers();
+    boot({
+      history: {
+        version: 1,
+        savedAt: 1,
+        transcript: [
+          { role: 'user', text: '刚结束会话的重要原话', ts: 100 },
+          { role: 'assistant', text: '刚结束会话的回复', ts: 200 },
+        ],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      memory: { compact: '', compactedThrough: 0, updatedAt: 0 },
+    });
+
+    installMainAgent('session-fast-restart');
+    configureCompaction('刚结束会话生成的长期记忆。');
+    const first = await startSession({ sessionId: 'session-fast-restart' });
+
+    await invokeRoute('/api/omni-fish/v4/stop');
+    // 不等 1.5 秒，立即重开新通话；结束补写不能被 start 取消。
+    const next = await startSession({ sessionId: 'session-fast-restart' });
+
+    const status = await statusOf();
+    expect(status.memory.compactions).toBe(1);
+    const nextSegments = initSegments(next);
+    expect(nextSegments[1]).toContain('刚结束会话生成的长期记忆。');
+    expect(nextSegments.join('\n')).not.toContain('刚结束会话的重要原话');
+    // 服务器 metrics 尚未到来时，本地基线基于完整 init（含 compact），不是较小的 system-only 值。
+    expect(status.context.source).toBe('local');
+    expect(status.context.usedTokens).toBe(estimateInitTokens(next.init));
+    expect(status.context.usedTokens).toBeGreaterThan(0);
+    expect(first.closed).toBe(true);
+  });
+
+  it('80% 压缩在途时结束并立即重开：旧会话压缩不旋转/清理新会话，只写记忆', async () => {
+    vi.useFakeTimers();
+    boot({
+      history: {
+        version: 1,
+        savedAt: 1,
+        transcript: [
+          { role: 'user', text: '80% 前的原话', ts: 100 },
+          { role: 'assistant', text: '80% 前的回复', ts: 200 },
+        ],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      memory: { compact: '旧记忆', compactedThrough: 50, updatedAt: 51 },
+    });
+
+    installMainAgent('session-race');
+    let release: ((value: any) => void) | null = null;
+    requireHarness().subagents.startActivation.mockImplementation(async () => ({
+      childId: 'compact-child',
+      name: 'compact-subagent',
+      result: new Promise((resolve) => {
+        release = resolve;
+      }),
+      dispose: vi.fn(async () => {}),
+    }));
+
+    const first = await startSession({ sessionId: 'session-race' });
+    first.onSession({ type: 'created', frame: {} });
+    await first.onEvent({
+      type: 'context.usage',
+      context_usage: { llm_position: 30000, llm_cache_len: 32768 },
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitUntil(() => release !== null, '80% 压缩启动');
+
+    await invokeRoute('/api/omni-fish/v4/stop');
+    const startPromise = invokeRoute('/api/omni-fish/v4/start', { sessionId: 'session-race' });
+    await Promise.resolve();
+    release!({ output: [{ type: 'text', text: '在途压缩产生的新记忆。' }] });
+    const started = await startPromise;
+    expect(started.status).toBe(200);
+    await waitUntil(async () => (await statusOf()).memory.compacting === false, '压缩链收尾');
+
+    const status = await statusOf();
+    const next = clientRegistry.instances[clientRegistry.instances.length - 1];
+    expect(status.memory.compactions).toBe(1);
+    expect(initSegments(next)[1]).toContain('在途压缩产生的新记忆。');
+    // 旧会话压缩完成后没有额外旋转出新连接；新通话只建立一个连接。
+    expect(clientRegistry.instances).toHaveLength(2);
+    expect(status.context.rotating).toBe(false);
+  });
+
+  it('状态轮询/重开面板不重置已上报的上下文读数，结束通话后也保留上次值', async () => {
+    boot({
+      history: {
+        version: 1,
+        savedAt: 1,
+        transcript: [
+          { role: 'user', text: '面板重开前的原话', ts: 100 },
+          { role: 'assistant', text: '面板重开前的回复', ts: 200 },
+        ],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      memory: { compact: '', compactedThrough: 0, updatedAt: 0 },
+    });
+
+    installMainAgent('session-panel');
+    const client = await startSession({ sessionId: 'session-panel' });
+    await client.onEvent({
+      type: 'context.usage',
+      context_usage: { llm_position: 25000, llm_cache_len: 32768 },
+    });
+
+    const before = await statusOf();
+    expect(before.context.source).toBe('server');
+    const reopened = await statusOf();
+    expect(reopened.context.percent).toBe(before.context.percent);
+    expect(reopened.context.usedTokens).toBe(before.context.usedTokens);
+
+    await invokeRoute('/api/omni-fish/v4/stop');
+    const afterStop = await statusOf();
+    expect(afterStop.context.percent).toBe(before.context.percent);
+    expect(afterStop.context.usedTokens).toBe(before.context.usedTokens);
   });
 });

@@ -187,6 +187,17 @@ function hCallsIn(node: ts.Node): ts.CallExpression[] {
   return calls;
 }
 
+function findVariableDeclaration(name: string): ts.VariableDeclaration | undefined {
+  let found: ts.VariableDeclaration | undefined;
+  walk(sourceFile, (node) => {
+    if (found) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) {
+      found = node;
+    }
+  });
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // 1. 右上角展开角标：默认隐藏，hover / focus 才显示。
 // ---------------------------------------------------------------------------
@@ -574,22 +585,17 @@ describe('orb 实时音频分析（AnalyserNode / 音量 / 频率）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. 静音模式：左上角红色叉 + 声音图标，以及声音开关。
+// 5. 不再提供 omni 输出静音：没有静音按钮/徽标，也没有播放侧 master gain。
 // ---------------------------------------------------------------------------
 
-describe('静音模式指示', () => {
-  it('mutes omni playback through a master gain and renders a top-left red-X speaker badge', () => {
+describe('不再提供 omni 输出静音', () => {
+  it('does not render a sound mute control or mute playback through a master gain', () => {
     const text = sourceFile.text;
-    expect(text, '需要 soundMuted 状态').toContain('const [soundMuted, setSoundMuted] = useState(false);');
-    expect(text, '需要静音状态 ref 供音频链路读取').toContain('soundMutedRef.current');
-    expect(text, '播放链路需要 master gain').toContain('p.ctx.createGain()');
-    expect(text, '静音时把播放 gain 置 0').toMatch(/gain\.gain\.value = soundMutedRef\.current \? 0 : 1/);
-    expect(text, '需要有静音切换处理').toContain('const toggleSoundMuted');
-    expect(text, '左上角静音徽标').toContain("className: 'ofish-mute-badge'");
-    expect(text, '红色叉叠加在声音图标上').toContain("className: 'ofish-mute-badge-x'");
-    expect(text, '声音图标').toContain('iconSpeaker');
-    expect(text, '静音指示应位于 orb 左上角').toMatch(/\.ofish-mute-badge\s*\{[^}]*left:\s*2px/s);
-    expect(text, '静音控制按钮可切换').toContain("aria-label': soundMuted ? '取消静音' : '静音'");
+    expect(text, '不应再保留 soundMuted 状态').not.toContain('soundMuted');
+    expect(text, '不应再保留静音切换处理').not.toContain('toggleSoundMuted');
+    expect(text, '不应再渲染静音徽标').not.toContain('ofish-mute-badge');
+    expect(text, '不应再渲染静音按钮图标').not.toContain('iconSpeaker');
+    expect(text, '播放链路保持 source → analyser → destination').toContain('if (p.analyser) src.connect(p.analyser);');
   });
 });
 
@@ -673,5 +679,106 @@ describe('消息详情 UI 重构', () => {
     expect(text).toContain('shownFinished');
     expect(text).toContain('展开全部');
     expect(text).toContain('formatTaskDuration');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 11. 收起态左上角：正在运行的后台任务数量角标。
+// ---------------------------------------------------------------------------
+
+function evaluateRunningTasks(status: unknown): unknown[] {
+  const names = ['tasks', 'orderedTasks', 'runningTasks'];
+  const declarations = names.map((name) => {
+    const initializer = findVariableDeclaration(name)?.initializer;
+    if (!initializer) throw new Error(`找不到 ${name} 的初始化表达式`);
+    return `const ${name} = ${initializer.getText(sourceFile)};`;
+  });
+  const evaluate = new Function('status', `${declarations.join('\n')}\nreturn runningTasks;`);
+  return evaluate(status) as unknown[];
+}
+
+describe('收起态左上角后台任务数量角标', () => {
+  const badgeCalls = hCallsIn(sourceFile).filter((call) =>
+    /(^|\s)ofish-launcher-task-badge(\s|$)/.test(hCallClassName(call)),
+  );
+  const badgeRules = cssRulesForClass('ofish-launcher-task-badge');
+
+  it('只在 collapsed 且存在正在运行的任务时渲染', () => {
+    expect(badgeCalls, '应渲染一个 ofish-launcher-task-badge').toHaveLength(1);
+    const badge = badgeCalls[0];
+
+    let parent: ts.Node | undefined = badge.parent;
+    let insideOrbWrap = false;
+    while (parent) {
+      if (isHCall(parent) && /(^|\s)ofish-orb-wrap(\s|$)/.test(hCallClassName(parent))) {
+        insideOrbWrap = true;
+        break;
+      }
+      parent = parent.parent;
+    }
+    expect(insideOrbWrap, '角标应作为 ofish-orb-wrap 的子节点渲染').toBe(true);
+
+    const gate = badge.parent;
+    if (!gate || !ts.isConditionalExpression(gate)) {
+      throw new Error('后台任务角标应使用 collapsed && runningTasks.length > 0 ? ... : null 条件渲染');
+    }
+    const condition = gate.condition.getText(sourceFile);
+    const visible = (collapsed: boolean, runningTasks: unknown[]) =>
+      Boolean(new Function('collapsed', 'runningTasks', `return (${condition});`)(collapsed, runningTasks));
+
+    expect(visible(false, [{ status: 'running' }]), '展开态不显示后台任务角标').toBe(false);
+    expect(visible(true, []), '0 个后台任务不显示角标').toBe(false);
+    expect(visible(true, [{ status: 'running' }]), '1 个后台任务显示角标').toBe(true);
+    expect(visible(true, [{ status: 'running' }, { status: 'running' }]), '多个后台任务显示角标').toBe(true);
+    expect(unwrapExpression(gate.whenFalse).kind, '0 个任务时应渲染 null').toBe(ts.SyntaxKind.NullKeyword);
+
+    const props = getPropsObject(badge);
+    expect(props, '角标应有 props').toBeDefined();
+    const role = getPropertyExpression(props!, 'role');
+    expect(role && stringLiteralText(unwrapExpression(role))).toBe('status');
+    for (const name of ['aria-label', 'title']) {
+      const value = getPropertyExpression(props!, name);
+      expect(value, `角标应设置 ${name}`).toBeDefined();
+      expect(value!.getText(sourceFile), `${name} 应包含 runningTasks.length`).toContain('runningTasks.length');
+    }
+  });
+
+  it('显示数量与 status.tasks 中 running 任务数一致', () => {
+    expect(badgeCalls).toHaveLength(1);
+    const countExpression = badgeCalls[0].arguments[2];
+    if (!countExpression) throw new Error('后台任务角标缺少数量子节点');
+    const countFor = (runningTasks: unknown[]) =>
+      new Function('runningTasks', `return (${countExpression.getText(sourceFile)});`)(runningTasks) as number;
+
+    expect(countFor([])).toBe(0);
+    expect(countFor([{ status: 'running' }])).toBe(1);
+    expect(countFor([{ status: 'running' }, { status: 'running' }])).toBe(2);
+
+    expect(countFor(evaluateRunningTasks({ tasks: [] }))).toBe(0);
+    expect(countFor(evaluateRunningTasks({ tasks: [{ status: 'done' }, { status: 'error' }] }))).toBe(0);
+    expect(countFor(evaluateRunningTasks({ tasks: [{ status: 'running' }, { status: 'done' }] }))).toBe(1);
+    expect(
+      countFor(
+        evaluateRunningTasks({
+          tasks: [{ status: 'running' }, { status: 'done' }, { status: 'running' }],
+        }),
+      ),
+    ).toBe(2);
+  });
+
+  it('CSS 位于左上角、层级低于展开按钮且不拦截 orb 交互', () => {
+    expect(badgeRules.length, '找不到 .ofish-launcher-task-badge 的 CSS 规则').toBeGreaterThan(0);
+    const declarations = badgeRules.map((rule) => rule.declarations).join('\n');
+    expect(declarations).toMatch(/position:\s*absolute/);
+    expect(declarations).toMatch(/top:\s*2px/);
+    expect(declarations).toMatch(/left:\s*2px/);
+    expect(declarations).not.toMatch(/(?:^|[;\s])right\s*:/);
+    expect(declarations).toMatch(/z-index:\s*4/);
+    expect(declarations).toMatch(/pointer-events:\s*none/);
+
+    const expandDeclarations = cssRulesForClass('ofish-launcher-badge')
+      .map((rule) => rule.declarations)
+      .join('\n');
+    expect(expandDeclarations, '右上角展开按钮应继续固定在右侧').toMatch(/right:\s*2px/);
   });
 });

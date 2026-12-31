@@ -10,7 +10,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **前台职责边界**：Omni 只做实时交流、理解需求，并把需要后台执行的外部工作整理成一条完整的 `delegate_task` 任务派发；不自行拆解子任务、不预设实现方案，具体拆解、规划和执行由后台主 agent 负责。
 - **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
 - **摄像头预览与前后摄选择**：开启摄像头时，浮窗内显示预览小窗（4:3，PREVIEW；仅前摄镜像，后摄保持真实朝向），并自动上移避开底部控件。圆球旁的「前摄/后摄」按钮显示当前朝向，点击后在 `facingMode` 前摄/后摄间切换（通过 `navigator.mediaDevices.getUserMedia` 重新打开）；支持枚举 `videoinput`，只有 1 个摄像头时按钮禁用并提示当前设备只有一个摄像头。
-- **CUA 桌面操作（可选）**：设置里打开「CUA · 桌面操作」后，DSH 主 agent 才会获得 `agent_desktop` 工具，通过全局安装的 [`agent-desktop`](https://github.com/vercel-labs/agent-desktop) CLI 读取可访问性树并操作桌面应用；omni 负责通过 `delegate_task` 下发目标，后台观察/操作/验证，完成后由用户本人检查。授权、危险操作确认和 headless 规则写在工具说明与 omni 提示词里；开关关闭时工具不注册。首次使用请先安装：`npm install -g agent-desktop`，并运行 `agent-desktop status` 检查辅助功能/屏幕录制权限。
+- **CUA 桌面操作（可选，默认关闭）**：设置里打开「CUA · 桌面操作」后，DSH 主 agent 才会获得 `agent_desktop` 工具，通过全局安装的 [`agent-desktop`](https://github.com/vercel-labs/agent-desktop) CLI 读取可访问性树并操作桌面应用；omni 负责通过 `delegate_task` 下发目标，后台观察/操作/验证，完成后由用户本人检查。授权、危险操作确认和 headless 规则写在工具说明与 omni 提示词里；开关关闭时工具由 `when` 条件隐藏、不暴露给主 agent。首次使用请先安装：`npm install -g agent-desktop`，并运行 `agent-desktop status` 检查辅助功能/屏幕录制权限。
 - **屏幕共享（录屏）**：通话栏的「屏幕共享」开关通过标准浏览器 `navigator.mediaDevices.getDisplayMedia()` 捕获用户桌面/窗口（浏览器会弹选择器），左下角显示不镜像的屏幕预览小窗，并以 1fps JPEG 通过现有视频帧通道发给 omni。未连接时开启会自动切到视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示先结束通话再以视频模式开始；屏幕画面优先于摄像头。需要使用 Chrome 打开 Web GUI（安全上下文），桌面 App 的 Electron 权限层通常拒绝媒体采集；断开/停止共享/浏览器选择器里点「停止共享」都会自动清理。
 - **训练版 `delegate_task` 工具面**
   - 与 MiniCPM-o 5.5 训练版一致：`delegate_task` 只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/收窄条件、换题、取消、催问进度都写在 `message` 里，追加时把新条件并入完整任务。
@@ -22,7 +22,6 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时只注入 `system prompt（含用户端设备标签）→ 长期记忆 compact → 衔接提示（宿主生成的 delegate_task 任务清单 + 继续提示）` 三段，不再注入最近原始对话；compact 改为用户档案/长期偏好与约定/重要项目背景三节，目标 600–1200 字、上限 2000 字；delegate_task 任务清单由宿主从任务记录确定性生成，运行中优先、最多 5 条/1200 字。实时会话上下文优先读取模型 metrics 的 `kv_cache_length`/`context_tokens`，缺失时用本地 token 估算；达到 80% 时后台异步 compact，完成后清掉对应旧消息并用 compact 重建会话；会话结束时也会后台写一次 compact（不清理 transcript）。手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。委派时会把最近已转写的用户原话附加到送达主 agent/subagent 的任务文本后（ASR 仅供参考，和 omni 描述不一致时以用户原话为准），并避免重复注入；需要 provider 已准备模型。
 - **语音触发词（软性，已临时隐藏）**：默认关闭、默认 `omni` 的提示词级触发词约束经实测无效，设置项与提示词注入已临时隐藏，见 [issue #1](https://github.com/KonghaYao/omni-fish/issues/1)；后续需改用本地 KWS 硬门控后再恢复。
-- **静音模式**：展开浮窗后可点圆球旁的「静音」按钮关闭 omni 的语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击徽标可取消静音。此模式只静音 omni 输出，麦克风仍可继续听你说话。
 - **清晰的界面**：顶部居中的 omni-fish 浮窗（可拖动到其他位置）。圆球保持原有 WebGL 动效并成为紧凑主体，随麦克风/omni 声音的音量与频率轻微放大；最新 `user` / 委派任务文本作为浮窗外的一行字幕短暂显示（4 秒没有新的回应/动态则自动消失）；向上箭头仅鼠标悬停或键盘聚焦时出现；首次进入直接展开并显示设置页；收起、展开各自恢复到该状态上次的位置，切换时不会互相覆盖。摄像头、前摄/后摄选择与屏幕共享是圆球旁的悬浮控件；消息详情（紧凑的「后台任务」面板 + 完整 transcript，任务行两行截断、默认只显示最近完成 3 条，可展开全部；transcript 改为左右留白更小的角色时间线）和设置分别是可独立打开的卡片，不再占用右侧栏 tab；卡片按窗口左右剩余空间自适应，打开/关闭不会移动浮窗位置，两个同时打开时上下堆叠。
   - 强调色为蓝色；底部通话栏是紧凑两行（摄像头 / 屏幕共享 / 清晰度 + 通话按钮），错误提示行出现时自动增高。
 - **密钥安全**：API Key 存 DSH 凭据库（按 `apiKeyRef` 引用），不写入配置文件；面板本地持久化的只有对话历史和偏好。
@@ -125,7 +124,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 ### 设置卡片（浮窗内）
 
 - **服务连接**：一张合并卡片，包含只读 endpoint 与 API Key 输入；Key 保存到 DSH 凭据库（`MINICPM_O_API_KEY` / `apiKeyRef`），不写进配置文件。
-- **CUA · 桌面操作**：开关决定后台主 agent 是否获得 `agent_desktop` 工具；开启会在 omni 系统提示词末尾追加 CUA 指令（下次通话生效）；需要 omni 看当前画面时请同时打开「屏幕共享」。
+- **CUA · 桌面操作**：默认关闭，开关决定后台主 agent 是否获得 `agent_desktop` 工具；运行中切换后，工具在下一个 step 生效；开启会在 omni 系统提示词末尾追加 CUA 指令（下次通话生效）；需要 omni 看当前画面时请同时打开「屏幕共享」。
 - **声音**：`refAudioLang`（中文 / English，内置音色）；「高级 · 私有化部署」折叠区（默认收起）里是 `voiceRef`（本地 WAV 路径，16kHz 单声道 PCM16，音色克隆）——**需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点会忽略它**；保存后下次开始通话生效，持久化在 `.omni-prefs.json`。服务端是否真的用了参考音色可看 `/status` 的 `voiceCheck`（`accepted` / `reason`）。
 - **系统提示词**：可直接编辑默认提示词并保存（下次通话生效）；「恢复默认」清掉自定义值。
 - **麦克风与摄像头权限**：默认只开启麦克风（摄像头开关默认关闭）；手动打开摄像头或开始视频通话时才会请求摄像头权限；权限被浏览器/系统拒绝时按提示授权并点「重试授权」。摄像头开启后可用圆球旁的「前摄/后摄」按钮切换朝向；权限授予后会重新枚举 `videoinput`，只有单个摄像头时按钮禁用并提示。
@@ -144,7 +143,7 @@ pnpm check            # format:check + lint + typecheck + test + build
 1. 首次进入会直接展开浮窗并显示设置页；配置/关闭后，未连接时点击顶部居中的 **omni-fish** 小圆球开始通话；已连接时点击圆球进入消息详情，结束通话用底部按钮；点圆球右上角的向上箭头展开消息/设置浮窗；浮窗收起用右上角折叠按钮。
 2. 在「设置」填好 API Key（必要时确认 endpoint / 音色 / 系统提示词）。
 3. 点「开始视频通话」——omni 上线后你会看到 orb 与状态（正在聆听…）。
-4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。展开浮窗后可用圆球旁的「静音」开关关闭 omni 语音输出，静音时左上角会显示红叉 + 声音图标。
+4. 直接说话或打字：omni 会实时回应；需要外部执行时它会派发任务给主 agent。
 5. 浮窗主视图显示圆球与 omni 最新一条回复；最新用户/委派文本会作为浮窗外的一行字幕短暂出现（4 秒没有新的回应/动态则自动消失）；完整 transcript 与**后台任务**面板在「**消息详情**」卡片中；任务面板默认折叠近期完成项、可展开全部。
 6. 任务入口按训练版 `delegate_task` 使用：直接提出需求即可，追加/换题时把完整要求写进 `message`；主 agent 完成后会调用 `omni_reply` 工具，把结果通过这次 `delegate_task` 的 tool_result 返回给 omni 转述（末尾带 `[task_id]`）。
    - 兼容路径：旧版「…，独立执行」与 `task_id` 追加仍可用，但不在训练版工具定义中。

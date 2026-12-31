@@ -366,6 +366,8 @@ export function apply(ctx: any, config: any = {}) {
   let contextCompactionRequested = false;
   let contextCompactionRetryAt = 0;
   let contextRotationInProgress = false;
+  // 每次停止或开启新连接都会推进世代；旧会话压缩完成后据此放弃旋转/清理新会话。
+  let contextSessionEpoch = 0;
   const contextTelemetry = {
     source: 'local' as 'local' | 'server',
     localTokens: 0,
@@ -795,6 +797,8 @@ export function apply(ctx: any, config: any = {}) {
   let memoryCompacting = false;
   let memoryLastAttemptAt = 0;
   let memoryCompactTimer: any = null;
+  let memoryScheduledOpts: any = null;
+  let memoryCompactionChain: Promise<any> = Promise.resolve();
   let memoryCompactionController: any = null;
   let memoryCompactionCount = 0;
 
@@ -863,9 +867,11 @@ export function apply(ctx: any, config: any = {}) {
 
     memoryCompacting = true;
     memoryLastAttemptAt = now;
+    const sessionEpoch = contextSessionEpoch;
     const controller = new AbortController();
     memoryCompactionController = controller;
     let timer: any = null;
+    let timedOut = false;
     try {
       const prompt = buildCompactionPrompt({ previousCompact: memory.compact, entries: selected.candidates });
       const run = await subagents.startActivation({
@@ -883,11 +889,14 @@ export function apply(ctx: any, config: any = {}) {
           } catch {
             /* 忽略 */
           }
+          timedOut = true;
           reject(new Error('长期记忆压缩超时'));
         }, MEMORY_TIMEOUT_MS);
         if (typeof timer.unref === 'function') timer.unref();
       });
       const result = await Promise.race([run.result, timeout]);
+      // 超时/取消后即使迟到拿到部分输出，也不能覆盖旧记忆。
+      if (timedOut || controller.signal.aborted) throw new Error('长期记忆压缩已取消或超时');
       const text = String(subagentOutputText(result) ?? '').trim();
       if (text === '') throw new Error('压缩结果为空');
       if (text.length > MEMORY_COMPACT_MAX_CHARS) {
@@ -904,13 +913,19 @@ export function apply(ctx: any, config: any = {}) {
         /* 忽略 */
       }
       if (contextRotation) {
-        // 用 compact 替换旧消息：清掉 compaction 边界以前的数据，再开启带入 compact 的新会话。
-        const cutoff = selected.nextThrough;
-        state.transcript = state.transcript.filter((entry) => transcriptTs(entry) > cutoff);
-        scheduleHistoryWrite();
-        contextCompactionRequested = false;
-        contextCompactionRetryAt = 0;
-        await rotateContextSession();
+        // 旧会话的压缩结果只写记忆，不能清理/旋转已经开启的新会话。
+        const stillSameSession = sessionEpoch === contextSessionEpoch;
+        if (stillSameSession) {
+          // 用 compact 替换旧消息：清掉 compaction 边界以前的数据，再开启带入 compact 的新会话。
+          const cutoff = selected.nextThrough;
+          state.transcript = state.transcript.filter((entry) => transcriptTs(entry) > cutoff);
+          scheduleHistoryWrite();
+          contextCompactionRequested = false;
+          contextCompactionRetryAt = 0;
+          await rotateContextSession();
+        } else {
+          contextCompactionRequested = false;
+        }
       }
       return {
         ok: true,
@@ -930,14 +945,58 @@ export function apply(ctx: any, config: any = {}) {
     }
   };
 
-  /** 触发后台压缩的入口：延迟 1.5s 合并多次触发；真正的节流/并发保护在 runMemoryCompaction 里。 */
+  /**
+   * 所有压缩按顺序排队：结束补写可能撞上 80% 在途压缩，排队后仍会执行，
+   * 不再因为 memoryCompacting/in-flight 直接丢掉结束记忆。
+   */
+  const enqueueMemoryCompaction = (opts: any = {}) => {
+    const run = memoryCompactionChain.then(() => runMemoryCompaction(opts));
+    memoryCompactionChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const mergeCompactionOpts = (base: any, next: any) => {
+    const merged = { ...(base ?? {}), ...(next ?? {}) };
+    merged.force = (base ?? {}).force === true || (next ?? {}).force === true;
+    merged.allPending = (base ?? {}).allPending === true || (next ?? {}).allPending === true;
+    return merged;
+  };
+
+  /** 触发后台压缩的入口：延迟 1.5s 合并多次触发。 */
   const scheduleMemoryCompaction = (opts: any = {}) => {
-    if (memoryCompactTimer !== null) return;
+    if (memoryCompactTimer !== null) {
+      memoryScheduledOpts = mergeCompactionOpts(memoryScheduledOpts, opts);
+      return;
+    }
+    memoryScheduledOpts = opts;
     memoryCompactTimer = setTimeout(() => {
       memoryCompactTimer = null;
-      void runMemoryCompaction(opts);
+      const scheduled = memoryScheduledOpts;
+      memoryScheduledOpts = null;
+      if (scheduled !== null) void enqueueMemoryCompaction(scheduled);
     }, 1500);
     if (typeof memoryCompactTimer.unref === 'function') memoryCompactTimer.unref();
+  };
+
+  /**
+   * 新连接开始前收尾上一通留下的压缩：立即触发待执行的结束补写并等待在途压缩，
+   * 这样新 session.init 才能带上最新 compact（否则只剩 system prompt / 旧 compact）。
+   * 内部分享的压缩仍以 contextRotation 方式完成后再继续；此时由 rotateContextSession 自己跳过。
+   */
+  const settleMemoryCompaction = async () => {
+    if (memoryCompactTimer !== null) {
+      clearTimeout(memoryCompactTimer);
+      memoryCompactTimer = null;
+      const scheduled = memoryScheduledOpts;
+      memoryScheduledOpts = null;
+      if (scheduled !== null) {
+        enqueueMemoryCompaction({ ...scheduled, force: true, allPending: true, contextRotation: false });
+      }
+    }
+    await memoryCompactionChain;
   };
 
   /** 通话结束时也落一次 compact：新会话不再注入原始对话，短会话也要有记忆可用。 */
@@ -968,7 +1027,7 @@ export function apply(ctx: any, config: any = {}) {
       source: contextTelemetry.source,
       triggerRatio: CONTEXT_COMPACT_RATIO,
       updatedAt: contextTelemetry.updatedAt,
-      compacting: memoryCompacting,
+      compacting: memoryCompacting || memoryCompactTimer !== null,
       rotating: contextRotationInProgress,
     };
   };
@@ -1696,22 +1755,6 @@ export function apply(ctx: any, config: any = {}) {
   };
 
   const start = async (opts) => {
-    if (!contextRotationInProgress) {
-      if (memoryCompactTimer !== null) {
-        clearTimeout(memoryCompactTimer);
-        memoryCompactTimer = null;
-      }
-      if (contextCompactionRequested) {
-        try {
-          memoryCompactionController?.abort();
-        } catch {
-          /* 忽略 */
-        }
-        contextCompactionRequested = false;
-      }
-    }
-    lastStartOpts = { ...opts };
-    contextCompactionRetryAt = 0;
     const url = buildUrl(opts);
     if (url === '') throw new Error('未配置 MiniCPM-o endpoint');
     const key = await resolveApiKey();
@@ -1719,6 +1762,18 @@ export function apply(ctx: any, config: any = {}) {
     const voiceInfo = readVoiceRefInfo(typeof opts.voiceRef === 'string' ? opts.voiceRef : prefs.voiceRef);
     const ttsPromptAudio = voiceInfo === null ? '' : voiceInfo.base64;
     voiceExpectedSha = voiceInfo === null ? '' : voiceInfo.sha256;
+    // 先用「正在切换」占位，避免等待期间旧会话压缩完成又把新连接旋转一次。
+    if (!contextRotationInProgress) {
+      contextRotationInProgress = true;
+      try {
+        await settleMemoryCompaction();
+      } finally {
+        contextRotationInProgress = false;
+      }
+    }
+    contextSessionEpoch += 1;
+    lastStartOpts = { ...opts };
+    contextCompactionRetryAt = 0;
     if (client !== null) {
       // 旧连接的延迟 close/error 事件不能把新会话状态改回 idle。
       try {
@@ -1800,23 +1855,15 @@ export function apply(ctx: any, config: any = {}) {
     activeVideo = false;
     currentVideoFrame = null;
     activeSessionId = '';
+    contextSessionEpoch += 1;
     userSpeech.reset();
     if (memoryCompactTimer !== null) {
       clearTimeout(memoryCompactTimer);
       memoryCompactTimer = null;
+      memoryScheduledOpts = null;
     }
-    if (contextCompactionRequested) {
-      try {
-        memoryCompactionController?.abort();
-      } catch {
-        /* 忽略 */
-      }
-    }
-    contextTelemetry.source = 'local';
-    contextTelemetry.localTokens = 0;
-    contextTelemetry.localAtReport = 0;
-    contextTelemetry.reportedTokens = 0;
-    contextTelemetry.updatedAt = Date.now();
+    // 保留最后一次上下文读数：结束通话后重开面板/等待补写 compact 时，
+    // 不能立刻掉回 0 或一个更小的本地值。新通话 start 时才会重新建立基线。
     contextCompactionRequested = false;
   };
 
@@ -2072,7 +2119,7 @@ export function apply(ctx: any, config: any = {}) {
     path: '/api/omni-fish/v4/compact',
     handler: async (req, res) => {
       const body = await readJson(req);
-      const result = await runMemoryCompaction({
+      const result = await enqueueMemoryCompaction({
         force: body.force === true,
         sessionId: activeSessionId,
         allPending: true,

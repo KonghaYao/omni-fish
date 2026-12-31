@@ -777,6 +777,72 @@ describe('消息详情与设置的默认态（首次进入自动显示设置）'
   });
 });
 
+describe('上下文用量位于玻璃球通话主页面', () => {
+  const overlay = requireOverlayComponent();
+  const functions = reachableFunctions(overlay.node);
+  const hCalls = hCallsIn(functions);
+
+  it('不再渲染在消息详情卡片或 messagesPane 中', () => {
+    const messagesPane = findVariableDeclaration('messagesPane');
+    expect(messagesPane, '缺少 messagesPane 声明').toBeDefined();
+    expect(collectIdentifiers(messagesPane!), '上下文用量不应继续作为 messagesPane 的渲染内容').not.toContain(
+      'contextMeter',
+    );
+
+    const messagesCard = hCalls.find(
+      (call) => hCallClassName(call) === 'ofish-float-card' && collectStrings(call).has('消息详情'),
+    );
+    expect(messagesCard, '找不到消息详情浮动卡片').toBeDefined();
+    expect(collectIdentifiers(messagesCard!), '消息详情卡片不应引用上下文用量').not.toContain('contextMeter');
+  });
+
+  it('在展开态渲染于 chatPane 与 bottomBar 之间（结束通话按钮上方）', () => {
+    const shell = hCalls.find((call) => hCallClassName(call) === 'ofish-window-shell');
+    expect(shell, '找不到 .ofish-window-shell 主页面').toBeDefined();
+
+    const children = shell!.arguments.slice(2);
+    const childIndexOf = (identifier: string) => children.findIndex((arg) => collectIdentifiers(arg).has(identifier));
+
+    const chatIndex = childIndexOf('chatPane');
+    const contextIndex = childIndexOf('contextMeter');
+    const bottomIndex = childIndexOf('bottomBar');
+
+    expect(chatIndex, '主页面应渲染 chatPane').toBeGreaterThanOrEqual(0);
+    expect(contextIndex, '主页面应渲染 contextMeter').toBeGreaterThanOrEqual(0);
+    expect(bottomIndex, '主页面应渲染 bottomBar').toBeGreaterThanOrEqual(0);
+    expect(contextIndex, '上下文用量应位于 chatPane 之后').toBeGreaterThan(chatIndex);
+    expect(contextIndex, '上下文用量应位于 bottomBar（结束通话按钮）之前').toBeLessThan(bottomIndex);
+
+    // 收起态不渲染，避免在小浮窗里撑开空间。
+    expect(children[contextIndex].getText(sourceFile), '上下文用量只能在展开态渲染').toMatch(
+      /!\s*collapsed\s*\?\s*contextMeter\s*:\s*null/,
+    );
+  });
+
+  it('保留百分比、80% 标记线、token 信息、来源与整理中状态，并适配主窗口宽度', () => {
+    const contextMeter = findVariableDeclaration('contextMeter');
+    expect(contextMeter, '缺少 contextMeter 声明').toBeDefined();
+    const meterText = contextMeter!.getText(sourceFile);
+
+    expect(meterText).toContain('ofish-context-percent');
+    expect(meterText).toContain('80% 自动整理');
+    expect(meterText).toContain('formatContextTokens');
+    expect(meterText).toContain('contextSourceLabel');
+    expect(meterText).toContain('正在整理上下文…');
+    expect(meterText).toContain('ofish-context--main');
+    expect(sourceFile.text).toContain('.ofish-context--main {');
+  });
+});
+
+describe('浮窗重开不重置已有状态', () => {
+  it('挂载时复用最近一次 /status 快照，轮询更新时同步写入快照', () => {
+    expect(sourceFile.text).toMatch(/let lastStatusSnapshot: any = null;/);
+    expect(sourceFile.text).toMatch(/useState\(\s*\(\)\s*=>\s*lastStatusSnapshot \?\?/);
+    expect(sourceFile.text).toMatch(/lastStatusSnapshot = s;\s*setStatus\(s\);/);
+    expect(sourceFile.text).toMatch(/useState\(lastStatusSnapshot !== null\)/);
+  });
+});
+
 describe('默认音视频状态', () => {
   it('video 与 screenOn 默认都是 false', () => {
     for (const name of ['video', 'screenOn']) {
