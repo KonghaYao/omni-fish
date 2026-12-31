@@ -14,4 +14,17 @@ describe('omni async subagent skill', () => {
     expect(content).toContain('wait_agent');
     expect(content).toContain('omni_reply');
   });
+
+  it('要求 omni_reply 极简，细节留在后台', () => {
+    const content = OMNI_ASYNC_SUBAGENTS_SKILL.content;
+    expect(content).toContain('最终 `omni_reply` 的 text 必须极简');
+    expect(content).toContain('1–2 句、约 80 个汉字以内');
+    expect(content).toContain('先给结论');
+    expect(content).toContain('只在用户明确要求时才给');
+    expect(content).toContain('细节留在后台');
+    expect(content).toContain('`omni_reply` 的 text 是否极简（1–2 句、约 80 字以内、结论先行）');
+    expect(OMNI_SKILL_MENTION).toContain('最终回复前台必须极简');
+    expect(OMNI_SKILL_MENTION).toContain('约 80 字以内');
+    expect(OMNI_SKILL_MENTION).toContain('细节留后台');
+  });
 });

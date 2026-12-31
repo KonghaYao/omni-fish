@@ -106,13 +106,14 @@ const DEFAULT_SYSTEM_PROMPT = [
 const OMNI_REPLY_TOOL = {
   name: 'omni_reply',
   description:
-    '完成 omni 委派的任务后，必须调用本工具把结果回复给 omni 语音前台。omni 看不到你在聊天里的普通文本回复，只有本工具发送的 text 会作为 delegate_task 的 tool_result 送回 omni 并由它转述给用户。主任务（由 delegate_task 委派，task_id 形如 main-N）完成后调用一次；之后如需补充可再次调用（作为附加播报）。独立任务不需要调用。',
+    '完成 omni 委派的任务后，必须调用本工具把结果回复给 omni 语音前台。omni 看不到你在聊天里的普通文本回复，只有本工具发送的 text 会作为 delegate_task 的 tool_result 送回 omni 并由它转述给用户。text 必须极简：默认 1–2 句、约 80 字以内、结论先行，长详情（清单、代码、日志、链接、文件路径等）留后台，用户追问再展开；不要 markdown、代码块或重复 task_id。主任务（由 delegate_task 委派，task_id 形如 main-N）完成后调用一次；之后如需补充可再次调用（作为附加播报）。独立任务不需要调用。',
   parameters: {
     type: 'object',
     properties: {
       text: {
         type: 'string',
-        description: '要回复给 omni 的自然语言内容（会被转述给用户）；口语、简短，不要包含 markdown/代码块/task_id。',
+        description:
+          '要回复给 omni 的自然语言内容（会被转述给用户）；口语、极简：默认 1–2 句、约 80 字以内、结论先行，长详情留后台，用户追问再展开；不要包含 markdown/代码块/task_id。',
       },
       task_id: { type: 'string', description: '可选：omni 任务 id（如 main-3）。省略时自动使用当前等待回复的主任务。' },
     },

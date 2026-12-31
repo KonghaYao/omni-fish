@@ -251,6 +251,12 @@ describe('apply() 插件装配', () => {
     expect(tool.parameters.required).toEqual(['text']);
     expect(tool.parameters.additionalProperties).toBe(false);
     expect(tool.description).toContain('delegate_task');
+    expect(tool.description).toContain('约 80 字以内');
+    expect(tool.description).toContain('结论先行');
+    expect(tool.description).toContain('长详情');
+    const textProperty = tool.parameters.properties.text as { description?: string };
+    expect(textProperty.description).toContain('极简');
+    expect(textProperty.description).toContain('用户追问再展开');
     // 工具注册走 ctx.effect，销毁时才卸载。
     expect(harness.effects.some((e) => e.label === 'omni-fish: tool omni_reply')).toBe(true);
     const cuaTool = harness.tools.find((candidate) => candidate.name === 'agent_desktop');
