@@ -583,6 +583,20 @@ window.__ModuleLoader__.load({
   opacity: .62; cursor: default; transform: none;
   box-shadow: 0 3px 10px rgba(37,99,235,.20);
 }
+.ofish-bottom-actions { display: flex; align-items: center; gap: 6px; }
+.ofish-bottom-actions .ofish-cta { flex: 1; width: auto; min-width: 0; }
+.ofish-bottom-close {
+  width: 30px; height: 30px; flex: 0 0 30px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  border-radius: 50%; background: var(--dsw-alias-bg-base,#fff);
+  color: var(--dsw-alias-label-secondary,#6b7280); cursor: pointer;
+}
+.ofish-bottom-close:hover {
+  color: var(--dsw-alias-state-error-primary,#d23f3f);
+  border-color: rgba(210,63,63,.35);
+  background: rgba(210,63,63,.06);
+}
 .ofish-spinner {
   width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
   border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
@@ -3945,14 +3959,23 @@ void main() {
                     { value: 'hd', label: '高清' },
                 ],
                 onChange: setQuality,
-            }))), h('button', {
+            }))), h('div', { className: 'ofish-bottom-actions' }, h('button', {
                 type: 'button',
                 onClick: onMainClick,
                 disabled: starting || (!connected && !startReady),
                 'aria-busy': starting,
                 title: !connected && !startReady ? startBlockedReason : connected ? '结束通话' : undefined,
                 className: 'ofish-cta',
-            }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'));
+            }, starting ? h('span', { className: 'ofish-spinner' }) : connected ? iconStop(15) : iconVideo(16), connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'), h('button', {
+                type: 'button',
+                className: 'ofish-bottom-close',
+                title: '关闭浮窗（不结束通话）',
+                'aria-label': '关闭浮窗',
+                onClick: (event) => {
+                    event.stopPropagation();
+                    setCollapsedKeepingOrb(true);
+                },
+            }, iconClose(14))));
             // 底部通话栏高度（含错误提示行），摄像头小窗悬浮在它上方
             useEffect(() => {
                 const el = bottomBarRef.current;
