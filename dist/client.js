@@ -822,20 +822,6 @@ window.__ModuleLoader__.load({
   transform: rotate(180deg);
 }
 .ofish-launcher-badge:hover { color: var(--ofish-accent,#2563eb); border-color: rgba(37,99,235,.24); }
-/* 展开箭头仅在鼠标悬停 orb / 键盘聚焦到 orb 区域时出现；收起态默认不干扰视觉。 */
-.ofish-orb-close {
-  position: absolute; right: -10px; bottom: -10px; z-index: 6;
-  width: 28px; height: 28px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid rgba(210,63,63,.32); border-radius: 50%;
-  background: var(--dsw-alias-bg-base,#fff);
-  color: var(--dsw-alias-state-error-primary,#d23f3f);
-  box-shadow: 0 4px 12px rgba(15,23,42,.16); cursor: pointer;
-}
-.ofish-orb-close:hover {
-  color: #fff; background: var(--dsw-alias-state-error-primary,#d23f3f);
-  border-color: transparent;
-}
 .ofish-orb-wrap.is-launcher .ofish-launcher-badge {
   opacity: 0;
   pointer-events: none;
@@ -3691,23 +3677,6 @@ void main() {
                         setCollapsedKeepingOrb(false);
                     },
                 }, iconChevron(12))
-                : null, !collapsed
-                ? h('button', {
-                    type: 'button',
-                    className: 'ofish-orb-close',
-                    title: '关闭浮窗（不结束通话）',
-                    'aria-label': '关闭浮窗',
-                    onClick: (event) => {
-                        event.stopPropagation();
-                        setCollapsedKeepingOrb(true);
-                    },
-                    onPointerDown: (event) => event.stopPropagation(),
-                    onKeyDown: (event) => {
-                        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-                            event.stopPropagation();
-                        }
-                    },
-                }, iconClose(13))
                 : null);
             const cameraDisabled = videoControlsLocked && !video;
             const cameraControl = h('div', { className: 'ofish-orb-control-wrap' + (video ? ' is-on' : '') }, h('button', {

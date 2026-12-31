@@ -650,23 +650,11 @@ describe('已连接时 orb 点击语义', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 9. 展开态圆球右下角关闭按钮：收起浮窗、不结束通话；收起态不渲染。
-// ---------------------------------------------------------------------------
-
-describe('展开态圆球右下角关闭按钮', () => {
-  it('renders the close X only while expanded and collapses the window without ending the call', () => {
+describe('圆球右下角不再有额外关闭 X', () => {
+  it('does not render the orb close badge or the removed bottom close badge', () => {
     const text = sourceFile.text;
-    expect(text).toContain('.ofish-orb-close');
-    expect(text).toContain("className: 'ofish-orb-close'");
-    expect(text).toContain("title: '关闭浮窗（不结束通话）'");
-    expect(text).toContain("'aria-label': '关闭浮窗'");
-    expect(text).toMatch(
-      /!collapsed\s*\? h\(\s*'button',\s*\{[\s\S]*?className: 'ofish-orb-close'[\s\S]*?setCollapsedKeepingOrb\(true\);/,
-    );
-    expect(text).toContain('right: -10px; bottom: -10px');
-    expect(text).not.toContain('.ofish-bottom-close');
-    expect(text).not.toContain("title: '结束通话'");
-    expect(text).toContain("connected ? '结束通话' : videoMode ? '开始视频通话' : '开始语音通话'");
+    expect(text).not.toContain('ofish-orb-close');
+    expect(text).not.toContain('ofish-bottom-close');
+    expect(text).not.toContain("title: '关闭浮窗（不结束通话）'");
   });
 });
