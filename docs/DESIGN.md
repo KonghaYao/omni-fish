@@ -21,6 +21,7 @@
 | `src/lib/detail-log.ts`     | 详情日志纯数据层：有界环形存储、按类型/游标查询、快照恢复、敏感文本脱敏与单条截断                                                       |
 | `src/lib/transcript.ts`     | transcript 合并/去重、工具调用记录与委派消息前缀纯函数                                                                               |
 | `src/lib/tools.ts`          | 训练版 `delegate_task` 工具定义（zh / en）                                                                                           |
+| `src/lib/specialists.ts`    | 后台专用 agent 的明确点名路由、`specialist` 标记/标签与角色提示词（网络搜索 / computer use）                                         |
 | `src/lib/omni-skill.ts`     | `omni-async-subagents` 常驻 skill 的定义与主 agent 提示文案                                                                          |
 | `src/lib/agent-desktop.ts`  | CUA 桥接：agent-desktop 可执行文件发现、参数校验、命令执行、DSH `agent_desktop` 工具定义与 omni CUA 提示词                           |
 | `src/lib/user-speech.ts`    | 可选用户语音转写：PCM16 能量端点分段、canonical WAV 与 DSH `speechToText` 队列                                                       |
@@ -61,8 +62,12 @@
 - **独立任务（兼容路径）**（message 含「独立执行」）：
   - 通过 `ctx.subagents.startActivation({ provider: 'spawn', label, prompt, parent: mainAgent, delivery: 'caller' })` 启动子 agent，等待 `result` 后回填 `input.tool_result`，`dispose()`。
   - 追加：对已有 childId 用 `subagents.sendMessage(mainAgent, childId, ...)`，`bridge.watchTurn(childAgent)` 监听其下一回合结果。
+- **后台专用 agent（独立上下文，显式点名）**：
+  - 路由发生在取消解析之后、任务创建之前：message 含明确的「网络搜索 agent」/「web search agent」变体 → `specialist: 'web'`；含「computer use agent」/「电脑操作 agent」/「CUA agent」等明确变体 → `specialist: 'cua'`。只有「电脑操作」「搜索」「CUA」等泛称不路由；同时点名两个也不路由，交回普通后台路径。已有 `task_id` 的追加沿用原任务，不重新路由。
+  - 任务仍为 `kind: 'standalone'`、`task-N` id，新增 `specialist` 字段；任务列表/状态 API/历史快照/详情日志都记录它。启动固定用 `provider: 'spawn'`（独立上下文），prompt 前置对应角色提示词；结果仍走既有 tool_result/outbox/取消路径。
+  - CUA 路由在入口与启动前都检查 `prefs.cua === true`；关闭时创建失败任务并返回失败结果，不调用 `startActivation`。关闭 CUA 开关时取消所有运行中的 `specialist: 'cua'` 独立任务并写详情日志。独立任务的取消/错误/超时走同一清理：abort controller、dispose activation、`interrupt` 当前子 agent 回合并清空引用。启动被 DSH 并发上限（默认 8 个，`ACTIVATION_LIMIT_REACHED`）拒绝时回明确的“并发已达上限”错误；不改变记忆压缩与主任务的 activation 语义。
 - 发送确认与回复 MQ：`MiniCpmClient.sendToolResult/sendStandalone` 返回是否真的写入已打开的 socket，宿主只在返回 true 时清 pending/标 done，并把 `omni_reply` 的 `delivered` 置为 true；未连接、断线、socket 未就绪或 `fc_duplex=false` 时结果（含失败结果）进持久 MQ（`.omni-outbox.json`，按 taskId+text+outcome 去重），任务保持待交付。omni 会话 `created` 后按序用 `input.standalone_event` 补发，确认发出后才收尾；纯语音会话保留队列，`/status` 暴露 `outbox` 摘要与任务 `awaitingReply`。
-- 任务列表状态：`id`（`main-N` / `task-N`）、`kind`、`task`、`amendments`、`status`、`step`、`progress`、时间戳、结果/错误；最多保留 30 条。
+- 任务列表状态：`id`（`main-N` / `task-N`）、`kind`、`specialist`（`web` / `cua` / `null`）、`task`、`amendments`、`status`、`step`、`progress`、时间戳、结果/错误；最多保留 30 条。
 
 ## 历史持久化与上下文注入
 
@@ -87,7 +92,7 @@
 - **圆球**：保留现有 WebGL/极光/云雾与状态动画，展开时 148px，收起时 76px；未连接时点击圆球开始通话；已连接时点击圆球进入消息详情（若处于收起态则先展开浮窗），不再由圆球结束通话；结束通话走底部按钮；浮窗收起用右上角折叠按钮。向上箭头仅悬停或键盘聚焦时出现，才展开浮窗；圆球可拖动。最小化不停止通话/音频。麦克风与 omni 播放链路各挂一个 `AnalyserNode`，约 33fps 读取 RMS、频谱质心与高频能量，平滑后以 `--ofish-audio-scale` 驱动 orb 轻微放大（不触发 React 重渲染）。圆球旁另有「闭上耳朵」手动静音控件；静音时圆球左上角出现红叉声音徽标，详情见「声音设置」。
 - **语音触发词（软性，已临时隐藏）**：`.omni-prefs.json` 保留 `triggerEnabled` / `triggerWord` 配置，但软提示词门控无效，设置项与提示词注入已按 [issue #1](https://github.com/KonghaYao/omni-fish/issues/1) 临时关闭；后续需本地 KWS 硬门控。
 - **消息详情 / 详情日志 / 设置**：消息详情卡片顶部是紧凑的「后台任务」面板（主任务/独立标签、状态点、状态、耗时、追加次数；标题两行截断；默认只显示最近完成 3 条，可展开全部），下方是扁平的角色时间线 transcript（去掉厚重卡片背景/阴影）；详情日志是独立卡片，展示宿主内部操作时间线（见下节）；三张独立卡片；已有用户默认关闭，首次进入自动打开设置；从主浮窗顶部按钮打开，各有标题与关闭按钮；窄屏一次只显示一张，宽屏按窗口两侧剩余空间自适应（多张同时打开时上下堆叠并可滚动）；打开/关闭卡片不改变浮窗位置；卡片不独立持有媒体/轮询引擎（详情日志仅在卡片打开时拉取/轮询）。
-- **CUA 桌面操作**：设置开关存 `.omni-prefs.json`，默认关闭；`agent_desktop` 始终注册但通过 `when: () => prefs.cua === true` 按 step 决定是否暴露，关闭时不暴露。工具调用全局 `agent-desktop` CLI，参数校验后以 spawn 执行（默认 headless），返回 JSON envelope；工具说明要求先读 `skills get desktop/platform`、snapshot 后按 ref 操作并验证、危险操作先确认、完成后让用户本人检查。`effectiveSystemPrompt()` 在开关开启时把 `CUA_SYSTEM_PROMPT` 追加到用户提示词/默认提示词末尾（下次通话生效）。
+- **CUA 桌面操作**：设置开关存 `.omni-prefs.json`，默认关闭；`agent_desktop` 始终注册但通过 `when: () => prefs.cua === true` 按 step 决定是否暴露，关闭时不暴露。工具调用全局 `agent-desktop` CLI，参数校验后以 spawn 执行（默认 headless），返回 JSON envelope；工具说明要求先读 `skills get desktop/platform`、snapshot 后按 ref 操作并验证、危险操作先确认、完成后让用户本人检查。`effectiveSystemPrompt()` 在开关开启时把 `CUA_SYSTEM_PROMPT` 追加到用户提示词/默认提示词末尾（下次通话生效）；该提示词仅写给 Omni 前台并要求点名 `computer use agent`，子 agent 使用 `specialists.ts` 中独立的角色提示词。关闭开关时会取消运行中的 computer use 专用任务。专用 agent 的工具隔离目前依赖提示词与既有 prefs，不是硬白名单。
 - **摄像头与屏幕共享**：从底部栏移到圆球旁的悬浮圆形控件；默认关闭。未连接时开启摄像头进入视频模式（可先预览）；开启屏幕共享会弹浏览器选择器并进入视频模式。通话中纯语音模式禁止切视频，视频模式可切换；屏幕帧优先于摄像头，结束通话会停止屏幕共享。摄像头旁增加「前摄/后摄」按钮，显示当前 `cameraFacing`（默认 `user`），点击在 `user` / `environment` 间切换；摄像头开启时切换会先 `stopCamera()`（停流 + 清帧定时器），再以新的 `facingMode: { ideal }` 重新打开，失败时回退原朝向并提示；权限授予后用 `navigator.mediaDevices.enumerateDevices()` 重新统计 `videoinput`，只有 1 个摄像头时禁用按钮并显示提示。
 - **设置顺序**：服务连接（合并 API Key） → 系统提示词 → CUA · 桌面操作 → 麦克风与摄像头权限 → 声音。强调色统一为蓝色（`--ofish-accent: #2563eb`），不改 DSH 全局主题与 orb WebGL 颜色。
 - **摄像头预览**：开启摄像头时显示在浮窗内（`.ofish-cam-preview`，4:3 小窗）；只有前摄加 `.is-mirrored` 做水平镜像，后摄保持真实朝向，上行帧不做镜像处理；根据底部控件高度调整位置，避免遮挡。

@@ -105,6 +105,17 @@ describe('delegate_task（MiniCPM-o 5.5 训练版工具面）', () => {
     }
   });
 
+  it('工具说明提供两个后台专用 agent 的明确点名入口', () => {
+    const zh = DELEGATE_TASK_TOOL_ZH.function.description;
+    const en = DELEGATE_TASK_TOOL_EN.function.description;
+    expect(zh).toContain('网络搜索 agent');
+    expect(zh).toContain('computer use agent');
+    expect(zh).toContain('一次任务只点名一个');
+    expect(en).toContain('web search agent');
+    expect(en).toContain('computer use agent');
+    expect(en).toContain('Name at most one agent per task');
+  });
+
   it('delegateTaskToolFor 按语言选择中文/英文变体', () => {
     expect(delegateTaskToolFor('zh')).toBe(DELEGATE_TASK_TOOL_ZH);
     expect(delegateTaskToolFor('en')).toBe(DELEGATE_TASK_TOOL_EN);

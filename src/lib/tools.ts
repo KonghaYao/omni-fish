@@ -4,7 +4,7 @@ export const DELEGATE_TASK_TOOL_ZH = {
   function: {
     name: 'delegate_task',
     description:
-      '把需要检索、计算或多步才能完成的用户请求交给后台。发起任务、追加或收窄条件、换题、取消、催问进度都走这一个工具：只填 message 一句话，结果稍后作为工具返回回填。取消本地已派发任务是独立指令（如“取消刚才的任务”“停止当前任务”“取消 main-5”），不要把它写进原任务正文，也不要当作追加让后台停；只有用户要执行外部的取消动作（如取消会议、取消订阅）时才当作新任务派发。',
+      '把需要检索、计算或多步才能完成的用户请求交给后台。发起任务、追加或收窄条件、换题、取消、催问进度都走这一个工具：只填 message 一句话，结果稍后作为工具返回回填。取消本地已派发任务是独立指令（如“取消刚才的任务”“停止当前任务”“取消 main-5”），不要把它写进原任务正文，也不要当作追加让后台停；只有用户要执行外部的取消动作（如取消会议、取消订阅）时才当作新任务派发。任务需要联网检索/核验时，可在 message 里点名「网络搜索 agent」；需要操作 host 桌面（仅 CUA 已开启且用户明确要求）时点名「computer use agent」。宿主会直接交给对应的独立后台 agent，结果仍由本工具回填；一次任务只点名一个，不点名按普通后台任务处理。',
     strict: null,
     parameters: {
       type: 'object',
@@ -27,7 +27,7 @@ export const DELEGATE_TASK_TOOL_EN = {
   function: {
     name: 'delegate_task',
     description:
-      'Send user requests that need research, calculation, or multiple steps to the background. Starting a task, adding or narrowing conditions, changing the topic, cancelling, and asking about progress all go through this one tool: fill in only message, in one sentence, and the result will come back later as the tool result. Cancelling a dispatched local task is a standalone instruction (for example, "cancel the current task" or "cancel main-5"); do not put it in the task body or treat it as an amendment. Only dispatch a new task for external cancellations such as cancelling a meeting or a subscription.',
+      'Send user requests that need research, calculation, or multiple steps to the background. Starting a task, adding or narrowing conditions, changing the topic, cancelling, and asking about progress all go through this one tool: fill in only message, in one sentence, and the result will come back later as the tool result. Cancelling a dispatched local task is a standalone instruction (for example, "cancel the current task" or "cancel main-5"); do not put it in the task body or treat it as an amendment. Only dispatch a new task for external cancellations such as cancelling a meeting or a subscription. For tasks that need web research or verification, you may name the "web search agent" in message; to operate the host desktop (only when CUA is enabled and the user explicitly asks), name the "computer use agent". The host hands such tasks directly to the corresponding independent background agent, and the result still comes back through this tool. Name at most one agent per task; without a name the task follows the normal background path.',
     strict: null,
     parameters: {
       type: 'object',

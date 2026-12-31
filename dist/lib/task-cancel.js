@@ -2,9 +2,11 @@
  * 从 omni 的 `delegate_task({message})` 文本里识别「取消本地已派发任务」的独立指令。
  *
  * 这里只做保守的文本解析：必须同时出现取消动词和明确的本地任务指代（任务/task、
- * main-N/task-N、或「它/刚才那个」这类明确的指代）。像「取消会议」「取消订阅」
- * 「取消刚才的会议」这种在说外部动作的请求不会被识别，仍按新任务派发。
+ * main-N/task-N、明确点名的后台专用 agent，或「它/刚才那个」这类明确的指代）。
+ * 像「取消会议」「取消订阅」「取消刚才的会议」这种在说外部动作的请求不会被识别，
+ * 仍按新任务派发。
  */
+import { detectSpecialistMentions } from './specialists.js';
 const PUNCTUATION = /[\s\u3000，。！？、,.!?;；:：~～"'“”‘’()（）【】[\]{}<>《》…·\-_/\\|]/g;
 const VERB = '(?:取消|停止|中止|终止|叫停|停掉|停下|暂停|别做|不用做|不要做|别再做了?|别继续了?|不用继续了?|不再做了?|别弄|不用弄|不要弄|cancel|stop|abort|halt|kill)';
 const POLITE_PREFIX = /^(?:(?:请|请你|麻烦|麻烦你|帮我|帮忙|给我|你能不能|能不能|可以|可以帮我|你可以|你能|你去|我要|我想|我想要|想|要|快速|立刻|马上|please|canyou|couldyou|wouldyou|willyou|iwantto|iwouldliketo|lets|letus)+)/;
@@ -78,7 +80,9 @@ export const parseCancelTaskRequest = (message) => {
         return { raw: message, target: { type: 'id', id: `${directId[1]}-${directId[2]}` } };
     const hasTaskNoun = TASK_NOUN.test(object);
     const idMatch = object.match(ID_TOKEN);
-    if (!hasTaskNoun && !idMatch && !isGenericObject(cleanObject(object)))
+    const mentions = detectSpecialistMentions(object);
+    const hasSpecialistName = mentions.web || mentions.cua;
+    if (!hasTaskNoun && !idMatch && !hasSpecialistName && !isGenericObject(cleanObject(object)))
         return null;
     const cleaned = cleanObject(object);
     const cleanedId = cleaned.match(/^(main|task)(\d+)$/);

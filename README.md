@@ -11,6 +11,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **全双工语音 / 视频对话前台**：MiniCPM-o 5.5（semantic-v5 实时协议），麦克风 16kHz PCM16 上行、摄像头 1fps JPEG 上行、24kHz 语音下行播放。
 - **摄像头预览与前后摄选择**：开启摄像头时，浮窗内显示预览小窗（4:3，PREVIEW；仅前摄镜像，后摄保持真实朝向），并自动上移避开底部控件。圆球旁的「前摄/后摄」按钮显示当前朝向，点击后在 `facingMode` 前摄/后摄间切换（通过 `navigator.mediaDevices.getUserMedia` 重新打开）；支持枚举 `videoinput`，只有 1 个摄像头时按钮禁用并提示当前设备只有一个摄像头。
 - **CUA 桌面操作（可选，默认关闭）**：设置里打开「CUA · 桌面操作」后，DSH 主 agent 才会获得 `agent_desktop` 工具，通过全局安装的 [`agent-desktop`](https://github.com/vercel-labs/agent-desktop) CLI 读取可访问性树并操作桌面应用；omni 负责通过 `delegate_task` 下发目标，后台观察/操作/验证，完成后由用户本人检查。授权、危险操作确认和 headless 规则写在工具说明与 omni 提示词里；开关关闭时工具由 `when` 条件隐藏、不暴露给主 agent。首次使用请先安装：`npm install -g agent-desktop`，并运行 `agent-desktop status` 检查辅助功能/屏幕录制权限。
+- **后台专用 agent（显式点名）**：`delegate_task` 的 message 里明确点名「网络搜索 agent」或「computer use agent」时，宿主直接启动独立的 `spawn` 子 agent（不继承主 agent 上下文），不经过主 agent；任务沿用 `standalone` kind 和 `task-N` id，另带 `specialist: 'web' | 'cua'` 标记，结果仍经 tool_result/outbox/取消机制回传。网络搜索只做检索/核验/引用；computer use 只操作 host 桌面。CUA 关闭时点名 computer use agent 会明确失败、不启动，关闭开关也会取消运行中的电脑操作专用任务。**限制**：子 agent 工具隔离目前只靠角色提示词 + 已有 CUA 开关，不是硬工具白名单；CUA 子 agent 无法交互式审批，遇到危险/不可逆动作会停下并返回“需要用户确认”。
 - **屏幕共享（录屏）**：通话栏的「屏幕共享」开关通过标准浏览器 `navigator.mediaDevices.getDisplayMedia()` 捕获用户桌面/窗口（浏览器会弹选择器），左下角显示不镜像的屏幕预览小窗，并以 1fps JPEG 通过现有视频帧通道发给 omni。未连接时开启会自动切到视频模式（不强制开摄像头）；已连接的音频模式无法中途切到视频模式，会提示先结束通话再以视频模式开始；屏幕画面优先于摄像头。需要使用 Chrome 打开 Web GUI（安全上下文），桌面 App 的 Electron 权限层通常拒绝媒体采集；断开/停止共享/浏览器选择器里点「停止共享」都会自动清理。
 - **手动关闭语音输出与聆听（「闭上耳朵」）**：圆球旁的「闭上耳朵」会同时关闭 omni 语音输出与麦克风聆听：播放链路保持 source → master gain → analyser → destination 并把 master gain 置 0；同时停止麦克风采集与上行（omni 不再接收唤醒/聆听输入，释放 track/AudioContext），通过音频 WebSocket 发送 mute 控制，由后台清空未满 1 秒的音频缓冲并丢弃静音期间的麦克风 PCM16，不再向 MiniCPM 发送 input.append。摄像头/屏幕共享、音频 WebSocket 与 TTS 下行保持连接。需要恢复时点击「恢复聆听」重新开启播放与麦克风采集（仅通话仍连接时）。静音时圆球左上角显示红色叉 + 声音徽标，点击徽标也可恢复；结束通话或组件卸载会自动恢复未静音。收起态若同时有后台任务数量角标，两枚徽标上下错开，右上角展开按钮保持独立。
 - **训练版 `delegate_task` 工具面**
@@ -63,6 +64,7 @@ flowchart LR
 3. omni 认为需要外部执行时调用 `delegate_task`：
    - 主任务（兼容路径）：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
    - 独立任务（兼容路径）：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
+   - 后台专用 agent：message 明确点名「网络搜索 agent」或「computer use agent」时，宿主在取消解析之后、创建任务之前路由到 `standalone` 任务（`specialist` 标记），固定用 `provider: 'spawn'` 启动独立子 agent；已有 `task_id` 的追加仍沿用原任务。CUA 关闭时拒绝启动并返回失败结果。
    - 重复调用即时合并（ack）：与任务正文或已有 `amendments` 规范化后完全相同的 `delegate_task`，只有当前会话仍有**已实际 steer 且所属主 agent 仍存活**的 pending tool call 时，才立即回一条「已在后台处理中」的 tool_result，不重复 steer、不新增 transcript、不增加 pending；首个有效调用继续等待最终结果。若当前会话没有有效 pending，主任务会真正重新 steer（找不到可用主 agent 时回显式失败 tool_result），绝不只登记 pending 就宣称处理中。不同文本仍按追加（amendment）投递。新会话 `session.created` 会清掉旧会话的 pending tool call（旧 `toolCallId` 不再可用），但任务 `awaitingReply` 保留，后续提醒/最终结果仍可通过 standalone/outbox 送达。
 4. 对话历史持续写入 `.omni-history.json`；建立新会话时**不再注入原始对话历史**，只注入 system prompt、compact 和衔接提示。
 5. 长期记忆：实时上下文达到 80% 时后台用 subagent（label `omni-memory-compact`）把「旧 compact + 本次未压缩对话」整体重写成新的 `.omni-memory.json`；完成后清理该边界之前的 transcript，丢弃旧 MiniCPM 会话，并用 compact 与任务清单的衔接提示重建会话。通话结束/连接关闭时也会后台补一次 compact，确保短会话也有记忆可衔接；不清理 transcript。同一时间只跑一次、180 秒超时；失败保留旧记忆。
@@ -167,6 +169,7 @@ omni-fish/
 │     ├─ memory.ts          # 长期记忆 compact 纯函数（挑选/提示词/注入格式化）
 │     ├─ context-usage.ts   # 模型 metrics 解析 + 本地 token 估算
 │     ├─ transcript.ts      # transcript 合并/去重/工具记录纯函数
+│     ├─ specialists.ts     # 后台专用 agent 路由与角色提示词（网络搜索 / computer use）
 │     └─ tools.ts           # 训练版 delegate_task 工具定义（zh / en）
 ├─ dist/                    # tsc 构建输出（package.json exports 指向这里）
 ├─ test/                    # vitest 测试（*.test.ts）
@@ -193,6 +196,7 @@ omni-fish/
 - **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。
 - **权限**：浏览器/系统需允许麦克风与摄像头；Electron 桌面壳可能只能麦克风，摄像头需用浏览器 Web GUI。CUA 需要 macOS 辅助功能与屏幕录制权限；工具默认 headless，只有用户明确要求可见/物理操作时才使用 `--headed`。
 - **CUA 的最终检查由人完成**：后台可以读取/操作桌面，但危险或不可逆动作必须先在对话中确认；完成后应让用户检查结果，不应把工具返回当作已获用户确认。
+- **后台专用 agent 的隔离与审批限制**：网络搜索 / computer use 子 agent 是独立上下文（`spawn`）且各有角色提示词，但工具隔离不是硬白名单，仍依赖既有 prefs 与提示词约束；CUA 子 agent 不能进行交互式审批，遇到危险/不可逆动作只能停下并在结果里说明需要用户确认。CUA 开关关闭时不会启动新的 computer use agent，运行中的该专用任务会被取消。
 - 需要 DSH 0.2.2+；构建与接口基于该版本验证。
 
 ## 致谢 / 参考

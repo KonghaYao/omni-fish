@@ -18,6 +18,7 @@ const fsMock = vi.hoisted(() => ({
   statSync: vi.fn(() => {
     throw Object.assign(new Error('ENOENT: mocked test fs'), { code: 'ENOENT' });
   }),
+  existsSync: vi.fn(() => false),
   readFile: vi.fn(async () => {
     throw Object.assign(new Error('ENOENT: mocked test fs'), { code: 'ENOENT' });
   }),
@@ -28,6 +29,7 @@ const fsMock = vi.hoisted(() => ({
 vi.mock('node:fs', () => ({
   readFileSync: fsMock.readFileSync,
   statSync: fsMock.statSync,
+  existsSync: fsMock.existsSync,
 }));
 
 vi.mock('node:fs/promises', () => ({
@@ -318,6 +320,19 @@ const statusOf = async () => {
   };
 };
 
+const logsOf = async (kind = 'task') => {
+  const route = harness.routes.find((item) => item.path === '/api/omni-fish/v4/logs');
+  expect(route?.handler).toBeDefined();
+  const req = {
+    method: 'GET',
+    url: `/api/omni-fish/v4/logs?kind=${encodeURIComponent(kind)}`,
+  };
+  const res = createResponse();
+  await route!.handler!(req as any, res);
+  expect(res.statusCode).toBe(200);
+  return JSON.parse(res.body) as { logs: Array<{ kind: string; title: string; detail: string }> };
+};
+
 class FakeAudioSocket extends EventEmitter {
   readyState = 1;
   sent: any[] = [];
@@ -371,7 +386,7 @@ const finishTurn = (agent: MockAgent, text: string) => {
 };
 
 /** 重新装配插件并注入一份历史（用于模拟已有的用户 ASR transcript）。 */
-const restartWithHistory = (history: any, memory?: any) => {
+const restartWithHistory = (history: any, memory?: any, config: Record<string, unknown> = {}) => {
   harness.disposeAll();
   (fsMock.readFileSync as any).mockImplementation((path: any) => {
     if (String(path).endsWith('.omni-history.json')) return JSON.stringify(history);
@@ -379,7 +394,7 @@ const restartWithHistory = (history: any, memory?: any) => {
     return missingFile();
   });
   harness = createHarness();
-  apply(harness.ctx, { endpoint: 'wss://example.invalid/realtime' });
+  apply(harness.ctx, { endpoint: 'wss://example.invalid/realtime', ...config });
 };
 
 describe('host delegate_task 事件流', () => {
@@ -1001,6 +1016,333 @@ describe('音频 WebSocket 的 mute 控制（闭上耳朵）', () => {
     expect(client.audioAppends[0].opts.video_frames).toEqual(['frame-while-muted']);
     // 静音期间和恢复后连接都没被关闭。
     expect(socket.readyState).toBe(1);
+  });
+});
+
+describe('后台专用 agent（网络搜索 / computer use）', () => {
+  const emptyHistory = () => ({
+    version: 1,
+    savedAt: 1,
+    transcript: [],
+    tasks: [],
+    taskSeq: 0,
+    mainTaskId: null,
+  });
+  const emitDelegateWithArgs = (client: any, toolCallId: string, args: Record<string, unknown>) =>
+    client.onEvent({
+      type: 'tool_call',
+      name: 'delegate_task',
+      arguments: JSON.stringify(args),
+      toolCallId,
+    });
+  const createSubagents = (overrides: Record<string, unknown> = {}): any => ({
+    getProvider: (name: string) => (name === 'spawn' ? {} : undefined),
+    startActivation: vi.fn(async () => ({
+      childId: 'child-1',
+      name: 'child-1',
+      result: Promise.resolve({ output: [{ type: 'text', text: '完成' }], stopReason: 'completed' }),
+      dispose: vi.fn(async () => {}),
+    })),
+    sendMessage: vi.fn(async () => 'msg-1'),
+    interrupt: vi.fn(),
+    ...overrides,
+  });
+
+  it('点名网络搜索 agent：spawn 独立激活，任务/状态/日志/历史都带 specialist', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const subagents = createSubagents();
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用网络搜索 agent 查一下今天的新闻');
+    await vi.waitFor(async () => {
+      expect((await statusOf()).tasks[0]?.status).toBe('done');
+    });
+
+    expect(subagents.startActivation).toHaveBeenCalledTimes(1);
+    const request = subagents.startActivation.mock.calls[0][0];
+    expect(request.provider).toBe('spawn');
+    expect(request.label).toBe('omni-web-search-task-1');
+    expect(request.prompt[0].text).toContain('网络搜索后台 agent');
+    expect(request.prompt[0].text).toContain('用网络搜索 agent 查一下今天的新闻');
+    expect(request.prompt[0].text).toContain('【omni 委派 · 独立后台 agent（网络搜索）task-1】');
+
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({
+      id: 'task-1',
+      kind: 'standalone',
+      specialist: 'web',
+      status: 'done',
+    });
+    expect(client.toolResults[0].content).toContain('完成');
+    const logs = await logsOf('task');
+    expect(logs.logs.some((entry) => entry.detail.includes('专用 agent: 网络搜索（web-search）'))).toBe(true);
+
+    await vi.waitFor(
+      () => {
+        const call = (fsMock.writeFile.mock.calls as any[]).find(([path]) =>
+          String(path).includes('.omni-history.json'),
+        );
+        expect(call).toBeDefined();
+        expect(String((call as any)[1])).toContain('"specialist": "web"');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it('CUA 关闭时点名 computer use agent：明确失败，不启动激活也不改走主任务', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const subagents = createSubagents();
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用 computer use agent 打开 Finder');
+    await vi.waitFor(() => {
+      expect(client.toolResults).toHaveLength(1);
+    });
+
+    expect(subagents.startActivation).not.toHaveBeenCalled();
+    expect(exact.steer).not.toHaveBeenCalled();
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({
+      id: 'task-1',
+      kind: 'standalone',
+      specialist: 'cua',
+      status: 'error',
+    });
+    expect(status.tasks[0].error).toContain('CUA 电脑操作未开启');
+    expect(client.toolResults[0].content).toContain('CUA 电脑操作未开启');
+  });
+
+  it('CUA 开启时点名 computer use agent：spawn 激活并使用独立后台角色提示词', async () => {
+    restartWithHistory(emptyHistory(), undefined, { cua: true });
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const subagents = createSubagents();
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用 computer use agent 打开 Finder 查看窗口');
+    await vi.waitFor(async () => {
+      expect((await statusOf()).tasks[0]?.status).toBe('done');
+    });
+
+    const request = subagents.startActivation.mock.calls[0][0];
+    expect(request.provider).toBe('spawn');
+    expect(request.label).toBe('omni-computer-use-task-1');
+    expect(request.prompt[0].text).toContain('computer use 后台 agent');
+    expect(request.prompt[0].text).toContain('只操作 host 机器的桌面');
+    expect(request.prompt[0].text).toContain('command="skills"');
+    expect(request.prompt[0].text).toContain('不要假设摄像头画面就是 host 桌面');
+    expect(request.prompt[0].text).not.toContain('用 delegate_task 交给后台');
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({ id: 'task-1', specialist: 'cua', status: 'done' });
+  });
+
+  it('取消指令先于路由：点名网络搜索 agent 的取消请求取消原任务，不新建任务', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    let signal: AbortSignal | undefined;
+    const dispose = vi.fn(async () => {});
+    const interrupt = vi.fn();
+    const subagents = createSubagents({
+      interrupt,
+      startActivation: vi.fn(async (options: any) => {
+        signal = options.signal;
+        return { childId: 'child-web', name: 'child-web', result: new Promise(() => {}), dispose };
+      }),
+    });
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用网络搜索 agent 查一下明天的天气');
+    await vi.waitFor(() => expect(subagents.startActivation).toHaveBeenCalledTimes(1));
+    await emitDelegate(client, 'call-cancel', '取消网络搜索 agent');
+    await vi.waitFor(() => expect(client.toolResults.length).toBeGreaterThanOrEqual(2));
+
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({
+      id: 'task-1',
+      kind: 'standalone',
+      specialist: 'web',
+      status: 'canceled',
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(interrupt).toHaveBeenCalledWith('child-web', { kind: 'user' });
+    expect(subagents.startActivation).toHaveBeenCalledTimes(1);
+    expect(client.toolResults.some((item) => item.content.includes('已取消任务 task-1'))).toBe(true);
+  });
+
+  it('task_id 追加沿用原专用任务与子 agent，不因 message 点名其他 agent 而重新路由', async () => {
+    const exact = createAgent('session-agent');
+    const child = createAgent('child-web');
+    child.whenIdle = vi.fn(async () => {});
+    harness.agents.get.mockImplementation((id: string) =>
+      id === 'session-agent' ? exact : id === 'child-web' ? child : undefined,
+    );
+    const subagents = createSubagents({
+      startActivation: vi.fn(async () => ({
+        childId: 'child-web',
+        name: 'child-web',
+        result: Promise.resolve({ output: [{ type: 'text', text: '第一轮结果' }] }),
+        dispose: vi.fn(async () => {}),
+      })),
+    });
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用网络搜索 agent 查一下资料');
+    await vi.waitFor(async () => {
+      expect((await statusOf()).tasks[0]?.status).toBe('done');
+    });
+    await emitDelegateWithArgs(client, 'call-2', {
+      task_id: 'task-1',
+      message: '继续查，顺便让 computer use agent 看一下这个页面是否可作为来源',
+    });
+    await vi.waitFor(() => expect(subagents.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect(subagents.startActivation).toHaveBeenCalledTimes(1);
+    expect(subagents.sendMessage.mock.calls[0][1]).toBe('child-web');
+    expect(subagents.sendMessage.mock.calls[0][2][0].text).toContain('网络搜索后台 agent');
+    expect(subagents.sendMessage.mock.calls[0][2][0].text).toContain('computer use agent');
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({ id: 'task-1', specialist: 'web' });
+  });
+
+  it('独立任务错误/超时：清理 controller/activation 并打断子 agent，结果回失败', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    let signal: AbortSignal | undefined;
+    const dispose = vi.fn(async () => {});
+    const interrupt = vi.fn();
+    const subagents = createSubagents({
+      interrupt,
+      startActivation: vi.fn(async (options: any) => {
+        signal = options.signal;
+        return {
+          childId: 'child-web',
+          name: 'child-web',
+          result: Promise.reject(new Error('子 agent 超时')),
+          dispose,
+        };
+      }),
+    });
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用网络搜索 agent 查一下资料');
+    await vi.waitFor(() => {
+      expect(client.toolResults).toHaveLength(1);
+    });
+
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(interrupt).toHaveBeenCalledWith('child-web', { kind: 'user' });
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({ specialist: 'web', status: 'error' });
+    expect(status.tasks[0].error).toContain('子 agent 超时');
+    const logs = await logsOf('task');
+    expect(logs.logs.some((entry) => entry.title.includes('运行时清理'))).toBe(true);
+  });
+
+  it('8 个并发名额已满时启动失败给出明确错误', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const limitError: any = new Error(
+      'subagent limit reached (active child limit: 8); wait for an existing child to finish',
+    );
+    limitError.code = 'ACTIVATION_LIMIT_REACHED';
+    const subagents = createSubagents({
+      startActivation: vi.fn(async () => {
+        throw limitError;
+      }),
+    });
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '用网络搜索 agent 查一下资料');
+    await vi.waitFor(() => {
+      expect(client.toolResults).toHaveLength(1);
+    });
+    expect(client.toolResults[0].content).toContain('并发已达上限');
+    expect(client.toolResults[0].content).toContain('默认 8 个');
+  });
+
+  it('同时点名两个专用 agent 的混合任务不误投，按普通主任务派发', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const subagents = createSubagents();
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '先让网络搜索 agent 查资料，再让 computer use agent 去填表');
+    await vi.waitFor(() => expect(exact.steer).toHaveBeenCalledTimes(1));
+
+    expect(subagents.startActivation).not.toHaveBeenCalled();
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({ id: 'main-1', kind: 'main', specialist: null });
+    const logs = await logsOf('task');
+    expect(logs.logs.some((entry) => entry.title.includes('同时点名多个'))).toBe(true);
+  });
+
+  it('关闭 CUA 开关会取消运行中的 computer use 独立任务并记录日志', async () => {
+    restartWithHistory(emptyHistory(), undefined, { cua: true });
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    let signal: AbortSignal | undefined;
+    const dispose = vi.fn(async () => {});
+    const interrupt = vi.fn();
+    const subagents = createSubagents({
+      interrupt,
+      startActivation: vi.fn(async (options: any) => {
+        signal = options.signal;
+        return { childId: 'child-cua', name: 'child-cua', result: new Promise(() => {}), dispose };
+      }),
+    });
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+    await emitDelegate(client, 'call-1', '用 computer use agent 打开 Finder');
+    await vi.waitFor(() => expect(subagents.startActivation).toHaveBeenCalledTimes(1));
+
+    const route = harness.routes.find((item) => item.path === '/api/omni-fish/v4/cua');
+    expect(route?.handler).toBeDefined();
+    const req = Readable.from([Buffer.from(JSON.stringify({ enabled: false }))]);
+    const res = createResponse();
+    await route!.handler!(req, res);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, cua: false });
+
+    const status = await statusOf();
+    expect(status.tasks[0]).toMatchObject({ specialist: 'cua', status: 'canceled' });
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(interrupt).toHaveBeenCalledWith('child-cua', { kind: 'user' });
+    const logs = await logsOf('task');
+    expect(logs.logs.some((entry) => entry.title.includes('CUA 关闭：已取消'))).toBe(true);
+  });
+
+  it('历史任务恢复保留合法的 specialist，非法值归一到 null', async () => {
+    restartWithHistory({
+      version: 1,
+      savedAt: 1,
+      transcript: [],
+      tasks: [
+        { id: 'task-1', kind: 'standalone', specialist: 'web', task: '查资料', status: 'done' },
+        { id: 'task-2', kind: 'standalone', specialist: 'unknown', task: '旧任务', status: 'error' },
+      ],
+      taskSeq: 2,
+      mainTaskId: null,
+    });
+    const status = await statusOf();
+    expect(status.tasks[0].specialist).toBe('web');
+    expect(status.tasks[1].specialist).toBeNull();
   });
 });
 

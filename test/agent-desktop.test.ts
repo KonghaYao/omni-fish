@@ -36,6 +36,7 @@ describe('agent-desktop CUA bridge', () => {
 
   it('prompt covers desktop delegation, screen sharing, human review, and privacy', () => {
     expect(CUA_SYSTEM_PROMPT).toContain('delegate_task');
+    expect(CUA_SYSTEM_PROMPT).toContain('computer use agent');
     expect(CUA_SYSTEM_PROMPT).toContain('屏幕共享');
     expect(CUA_SYSTEM_PROMPT).toMatch(/用户本人检查/);
     expect(CUA_SYSTEM_PROMPT).toContain('危险或不可逆');

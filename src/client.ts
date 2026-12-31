@@ -4347,7 +4347,8 @@ void main() {
         const canceled = t && t.status === 'canceled';
         const elapsed = Math.max(0, Math.round(((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000));
         const stateLabel = running ? '进行中' : canceled ? '已取消' : t.status === 'error' ? '失败' : '已完成';
-        const kindLabel = t.kind === 'standalone' ? '独立' : '主任务';
+        const specialistLabel = t.specialist === 'web' ? '网络搜索' : t.specialist === 'cua' ? '电脑操作' : '';
+        const kindLabel = t.kind === 'standalone' ? (specialistLabel ? '独立 · ' + specialistLabel : '独立') : '主任务';
         const title = String(t.task || '未命名任务');
         return h(
           'div',

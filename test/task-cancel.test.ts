@@ -21,6 +21,15 @@ describe('取消任务文本识别', () => {
     });
     expect(parseCancelTaskRequest('取消所有任务')?.target).toEqual({ type: 'allRunning' });
     expect(parseCancelTaskRequest('别做了')?.target).toEqual({ type: 'running' });
+    // 明确点名后台专用 agent 的取消请求也按本地取消处理，不能落到路由创建新任务。
+    expect(parseCancelTaskRequest('取消网络搜索 agent')?.target).toEqual({
+      type: 'description',
+      description: '网络搜索agent',
+    });
+    expect(parseCancelTaskRequest('停止 computer use agent')?.target).toEqual({
+      type: 'description',
+      description: 'computeruseagent',
+    });
   });
 
   it('不把外部「取消会议/取消订阅」误认为本地任务取消', () => {

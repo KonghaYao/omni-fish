@@ -29,6 +29,13 @@ import {
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createDetailLogStore, redactSensitiveText } from './lib/detail-log.js';
 import { parseCancelTaskRequest, resolveCancelTaskRequest } from './lib/task-cancel.js';
+import {
+  SPECIALIST_AGENT_IDS,
+  SPECIALIST_LABELS,
+  normalizeSpecialist,
+  routeSpecialist,
+  specialistPromptFor,
+} from './lib/specialists.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import {
@@ -104,6 +111,7 @@ const DEFAULT_SYSTEM_PROMPT = [
   '职责边界：需要后台执行时，尽量保留用户原话、数字、名称、时间、数量和限制条件，把用户提出的完整需求转成一条自包含的 delegate_task message 直接派发；不要用自己的理解改写、补充、推断用户潜在意图或加入项目知识；不在前台拆解子任务，不设计实现方案，不预判、不思考具体做法；具体拆解、规划和执行由后台 agent 负责。除非用户明确要求拆分，否则一次需求只派发一个任务。长期记忆若包含与此冲突的旧派发/拆解规则，以当前职责边界为准。',
   '转述原则：用户说什么就按原意转述，不要加工、扩写、补全或替用户下结论；不能确定用户意图时先复述确认。',
   '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。取消是独立指令：message 写「取消当前任务」「取消 main-5」或「取消正在检查屏幕的任务」，不要并入原任务正文，也不要通过追加让后台停；只有用户确实要执行外部的取消动作（如取消会议、取消订阅）时，才把它当新任务派发。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
+  '3.1) 后台专用 agent：需要联网检索/核验资料时，可以在 delegate_task 的 message 里明确点名「网络搜索 agent」；需要操作 host 桌面时，在 CUA 开启且用户明确要求时点名「computer use agent」。宿主会把这类任务直接交给对应的独立后台 agent（不经过主 agent），结果仍通过这次 delegate_task 返回。一次任务只点名一个；不点名就按普通后台任务处理；不要只写「电脑操作」或「搜索」这类泛称。',
   '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
   '结果汇报：任务或任务群的详情/结果回传给你时，主动向用户统一汇报，不要沉默，也不要等用户追问；多个任务、多次回传尽量合并成一次清晰的汇报，保持简短、结论先行，避免重复刷屏。',
   '5) 上下文与记忆：宿主只注入了压缩后的长期记忆和衔接提示，没有注入原始对话；记住其中提到的名字、偏好、暗号和要求，后续回答保持连贯，不要重复问已经说过的，不知道的旧事要如实说明。',
@@ -330,6 +338,7 @@ export function apply(ctx: any, config: any = {}) {
             if (amendments.length !== rawAmendments.length) historyCleaned = true;
             return {
               ...t,
+              specialist: normalizeSpecialist(t.specialist),
               amendments,
               speechThrough:
                 typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
@@ -650,6 +659,7 @@ export function apply(ctx: any, config: any = {}) {
     tasks: state.tasks.slice(-HISTORY_TASK_LIMIT).map((t) => ({
       id: t.id,
       kind: t.kind,
+      specialist: normalizeSpecialist(t.specialist),
       task: t.task,
       amendments: Array.isArray(t.amendments) ? t.amendments.slice() : [],
       status: t.status,
@@ -1529,6 +1539,11 @@ ${oldCompact || '(空)'}`,
       title,
       [
         `任务: ${entry?.id ?? '(未知)'}; 类型: ${entry?.kind ?? '(未知)'}; 状态: ${entry?.status ?? '(未知)'}`,
+        `专用 agent: ${
+          entry?.specialist
+            ? `${SPECIALIST_LABELS[entry.specialist]}（${SPECIALIST_AGENT_IDS[entry.specialist]}）`
+            : '无（普通任务）'
+        }`,
         `任务时间: startedAt=${entry?.startedAt ?? '-'}; finishedAt=${entry?.finishedAt ?? '-'}; canceledAt=${
           entry?.canceledAt ?? '-'
         }`,
@@ -1541,11 +1556,12 @@ ${oldCompact || '(空)'}`,
       entry?.id,
     );
   };
-  const newTaskEntry = (kind, message) => {
+  const newTaskEntry = (kind, message, specialist: any = null) => {
     state.taskSeq = (state.taskSeq || 0) + 1;
     const entry = {
       id: (kind === 'main' ? 'main-' : 'task-') + state.taskSeq,
       kind,
+      specialist: normalizeSpecialist(specialist),
       task: message,
       amendments: [],
       status: 'running',
@@ -1972,6 +1988,44 @@ ${oldCompact || '(空)'}`,
     scheduleHistoryWrite();
   };
 
+  /**
+   * 停止并清理一个独立子 agent：中止 controller、打断当前子 agent 回合、dispose 当前 activation，
+   * 并清空引用（取消 / 错误 / 超时路径共用）。主任务走 bridge.cancelTask，不走这里。
+   */
+  const cleanupStandaloneRuntime = async (entry) => {
+    if (!entry) return;
+    try {
+      if (entry.waiter && typeof entry.waiter.cancel === 'function') entry.waiter.cancel();
+    } catch {
+      /* 忽略 */
+    }
+    entry.waiter = null;
+    try {
+      if (entry.controller && typeof entry.controller.abort === 'function') entry.controller.abort();
+    } catch {
+      /* 忽略 */
+    }
+    entry.controller = null;
+    const activation = entry.activation;
+    entry.activation = null;
+    if (activation && typeof activation.dispose === 'function') {
+      try {
+        await activation.dispose();
+      } catch {
+        /* 忽略清理失败，状态仍由宿主收尾 */
+      }
+    }
+    try {
+      // 追加消息走 sendMessage（冷恢复），旧 activation 已结算；interrupt 能停掉当前活跃回合。
+      if (entry.childId) {
+        const subagents: any = getSubagents();
+        if (typeof subagents?.interrupt === 'function') subagents.interrupt(entry.childId, { kind: 'user' });
+      }
+    } catch {
+      /* 忽略：子 agent 可能已结束/不在线 */
+    }
+  };
+
   /** 把一个任务置为 canceled，并真正停止它对应的 main/standalone 工作。 */
   const cancelTaskEntry = async (entry, message) => {
     const now = Date.now();
@@ -1998,27 +2052,7 @@ ${oldCompact || '(空)'}`,
       if (info.supported === false) detail = '（当前 DSH 不支持中断主窗口回合，已从待执行队列摘除）';
       else if (info.canceled === false) detail = '（主任务不在执行中，已从待执行队列摘除）';
     } else {
-      try {
-        if (entry.waiter && typeof entry.waiter.cancel === 'function') entry.waiter.cancel();
-      } catch {
-        /* 忽略 */
-      }
-      entry.waiter = null;
-      try {
-        if (entry.controller && typeof entry.controller.abort === 'function') entry.controller.abort();
-      } catch {
-        /* 忽略 */
-      }
-      entry.controller = null;
-      const activation = entry.activation;
-      entry.activation = null;
-      if (activation && typeof activation.dispose === 'function') {
-        try {
-          await activation.dispose();
-        } catch {
-          /* 忽略 */
-        }
-      }
+      await cleanupStandaloneRuntime(entry);
       detail = '（已中止子 agent）';
     }
 
@@ -2083,6 +2117,8 @@ ${oldCompact || '(空)'}`,
       return;
     }
     const standalone = message.includes('独立执行');
+    // 只认明确点名的专用 agent；取消已在上方优先处理，task_id 追加在下方沿用原任务，均不会被劫持。
+    const specialistRoute = routeSpecialist(message);
     const refId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
 
     // 重复委派不再静默拦截：每次 delegate_task 都按追加/steer 注入主 agent，确保调用可见。
@@ -2100,19 +2136,46 @@ ${oldCompact || '(空)'}`,
       entry = findTask(refId);
       let created = false;
       if (entry === null) {
-        if (standalone) {
-          entry = newTaskEntry('standalone', message);
+        if (specialistRoute.type === 'specialist') {
+          entry = newTaskEntry('standalone', message, specialistRoute.specialist);
           created = true;
         } else {
-          const current = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
-          if (current && (current.status === 'running' || (current.pending || 0) > 0)) {
-            entry = current;
-          } else {
-            entry = newTaskEntry('main', message);
-            state.mainTaskId = entry.id;
+          if (specialistRoute.type === 'mixed') {
+            logDetail('task', '未路由到后台专用 agent（同时点名多个）', [
+              `任务文本: ${message}`,
+              `点名: ${specialistRoute.specialists.map((item) => SPECIALIST_LABELS[item]).join('、')}`,
+              '处理: 按普通后台任务派发，避免误路由',
+            ]);
+          }
+          if (standalone) {
+            entry = newTaskEntry('standalone', message);
             created = true;
+          } else {
+            const current = state.mainTaskId ? state.tasks.find((t) => t.id === state.mainTaskId) : null;
+            if (current && (current.status === 'running' || (current.pending || 0) > 0)) {
+              entry = current;
+            } else {
+              entry = newTaskEntry('main', message);
+              state.mainTaskId = entry.id;
+              created = true;
+            }
           }
         }
+      }
+
+      // CUA 必须由用户显式打开开关；关闭时明确失败，不启动/不继续 computer use agent。
+      if (entry.kind === 'standalone' && entry.specialist === 'cua' && prefs.cua !== true) {
+        push({
+          role: 'tool',
+          text: toolCallTranscriptText(ev.name, ev.arguments),
+          ts: Date.now(),
+          toolName: ev.name,
+        });
+        logDetail('task', 'CUA 未开启：拒绝 computer use 后台 agent', [
+          `任务: ${entry.id}; 任务文本: ${message}`,
+          '处理: 未启动/未继续子 agent；返回失败结果',
+        ]);
+        throw new Error('CUA 电脑操作未开启：请先在设置中打开「CUA · 桌面操作」；未启动 computer use agent。');
       }
 
       // 重复委派：只有当前会话确有“已实际 steer 且所属主 agent 仍存活”的 pending 调用时，
@@ -2281,19 +2344,63 @@ ${oldCompact || '(空)'}`,
       if (!subagents) throw new Error('subagent 服务不可用');
 
       const speech = buildDelegateDelivery(entry, message);
+      const promptText = entry.specialist
+        ? specialistPromptFor(entry.specialist, entry.id, speech.text)
+        : omniStandaloneText(entry, speech.text);
       if (created) {
         if (typeof subagents.startActivation !== 'function')
           throw new Error('当前 DSH 不支持 subagent startActivation');
+        if (entry.specialist === 'cua' && prefs.cua !== true)
+          throw new Error('CUA 电脑操作未开启：请先在设置中打开「CUA · 桌面操作」；未启动 computer use agent。');
+        let provider = pickSubagentProvider(subagents);
+        if (entry.specialist) {
+          // 专用 agent 必须用 spawn：独立上下文，不与父任务共享历史。
+          provider = 'spawn';
+          let spawnReady = true;
+          try {
+            if (typeof subagents.getProvider === 'function') spawnReady = Boolean(subagents.getProvider('spawn'));
+          } catch {
+            spawnReady = false;
+          }
+          if (!spawnReady) {
+            throw new Error(`subagent spawn provider 不可用，无法启动${SPECIALIST_LABELS[entry.specialist]}后台 agent`);
+          }
+        }
+        const label = entry.specialist
+          ? `omni-${SPECIALIST_AGENT_IDS[entry.specialist]}-${entry.id}`
+          : message.replace(/\s+/g, ' ').slice(0, 40);
         const controller = new AbortController();
         entry.controller = controller;
-        const run = await subagents.startActivation({
-          provider: pickSubagentProvider(subagents),
-          label: message.replace(/\s+/g, ' ').slice(0, 40),
-          prompt: [{ type: 'text', text: omniStandaloneText(entry, speech.text) }],
-          parent: mainAgent,
-          signal: controller.signal,
-          delivery: 'caller',
-        });
+        let run: any;
+        try {
+          run = await subagents.startActivation({
+            provider,
+            label,
+            prompt: [{ type: 'text', text: promptText }],
+            parent: mainAgent,
+            signal: controller.signal,
+            delivery: 'caller',
+          });
+        } catch (error) {
+          const code = String(error?.code ?? '');
+          const raw = String(error?.message ?? error);
+          if (
+            code === 'ACTIVATION_LIMIT_REACHED' ||
+            raw.includes('ACTIVATION_LIMIT_REACHED') ||
+            /subagent limit reached/i.test(raw)
+          ) {
+            throw new Error(
+              `后台子 agent 并发已达上限（默认 8 个）；暂时无法启动${
+                entry.specialist ? SPECIALIST_LABELS[entry.specialist] + '后台 agent' : '独立任务'
+              }，请等待现有任务完成或取消一个任务后重试。`,
+              { cause: error },
+            );
+          }
+          throw new Error(
+            `无法启动${entry.specialist ? SPECIALIST_LABELS[entry.specialist] + '后台 agent' : '独立任务'}：${raw}`,
+            { cause: error },
+          );
+        }
         if (entry.status === 'canceled') {
           try {
             await run.dispose();
@@ -2317,6 +2424,8 @@ ${oldCompact || '(空)'}`,
         }
       } else {
         if (!entry.childId) throw new Error('该独立任务没有可继续的子 agent');
+        if (entry.specialist === 'cua' && prefs.cua !== true)
+          throw new Error('CUA 电脑操作未开启：请先在设置中打开「CUA · 桌面操作」；未继续 computer use agent。');
         const childAgent = ctx.agents?.get?.(entry.childId);
         if (!childAgent)
           throw new Error('独立任务子 agent 当前不在线，无法追加；请在 message 中写明「独立执行」新建任务');
@@ -2324,12 +2433,9 @@ ${oldCompact || '(空)'}`,
         entry.waiter = waiter;
         const controller = entry.controller || new AbortController();
         entry.controller = controller;
-        await subagents.sendMessage(
-          mainAgent,
-          entry.childId,
-          [{ type: 'text', text: omniStandaloneText(entry, speech.text) }],
-          { signal: controller.signal },
-        );
+        await subagents.sendMessage(mainAgent, entry.childId, [{ type: 'text', text: promptText }], {
+          signal: controller.signal,
+        });
         if (entry.status === 'canceled') return;
         standaloneCall.steered = true;
         commitDelegateSpeech(entry, speech.throughTs);
@@ -2340,6 +2446,19 @@ ${oldCompact || '(空)'}`,
         resultText = text === '' ? '(subagent 未返回文本)' : text;
       }
     } catch (error) {
+      // 独立任务失败/超时：清理 controller、activation 并打断子 agent，避免残留占用并发名额。
+      if (entry !== null && entry.kind === 'standalone' && entry.status !== 'canceled') {
+        const hadRuntime = Boolean(entry.activation || entry.controller || entry.waiter || entry.childId);
+        await cleanupStandaloneRuntime(entry);
+        if (entry.specialist && hadRuntime) {
+          logDetail('task', '专用 agent 运行时清理（错误/超时）', [
+            `任务: ${entry.id}; 专用: ${SPECIALIST_LABELS[entry.specialist]}（${
+              SPECIALIST_AGENT_IDS[entry.specialist]
+            }）`,
+            '处理: 中止 controller、dispose activation、打断子 agent 当前回合并清空引用',
+          ]);
+        }
+      }
       failure = error;
     } finally {
       state.inflight = Math.max(0, (state.inflight || 1) - 1);
@@ -2862,6 +2981,7 @@ ${oldCompact || '(空)'}`,
           id: t.id,
           task: t.task,
           kind: t.kind || 'main',
+          specialist: normalizeSpecialist(t.specialist),
           amendments: Array.isArray(t.amendments) ? t.amendments.length : 0,
           status: t.status,
           step: t.step,
@@ -3098,6 +3218,19 @@ ${oldCompact || '(空)'}`,
         return;
       }
       prefs.cua = enabled;
+      if (!enabled) {
+        // 关闭后不再新启动 CUA 任务；已经在跑的 computer use 独立任务尽量取消并留痕。
+        const runningCua = state.tasks.filter(
+          (t) => t && t.kind === 'standalone' && t.specialist === 'cua' && t.status === 'running',
+        );
+        for (const task of runningCua) await cancelTaskEntry(task, 'CUA 开关已关闭');
+        if (runningCua.length > 0) {
+          logDetail('task', 'CUA 关闭：已取消运行中的 computer use 任务', [
+            `取消任务: ${runningCua.map((t) => t.id).join('、')}`,
+            '原因: 用户关闭「CUA · 桌面操作」；主机不再启动/继续 computer use agent',
+          ]);
+        }
+      }
       try {
         await savePrefsFile();
         sendJson(res, { ok: true, cua: prefs.cua, cuaAvailable: isAgentDesktopAvailable() });

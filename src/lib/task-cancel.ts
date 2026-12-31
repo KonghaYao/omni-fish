@@ -2,9 +2,12 @@
  * 从 omni 的 `delegate_task({message})` 文本里识别「取消本地已派发任务」的独立指令。
  *
  * 这里只做保守的文本解析：必须同时出现取消动词和明确的本地任务指代（任务/task、
- * main-N/task-N、或「它/刚才那个」这类明确的指代）。像「取消会议」「取消订阅」
- * 「取消刚才的会议」这种在说外部动作的请求不会被识别，仍按新任务派发。
+ * main-N/task-N、明确点名的后台专用 agent，或「它/刚才那个」这类明确的指代）。
+ * 像「取消会议」「取消订阅」「取消刚才的会议」这种在说外部动作的请求不会被识别，
+ * 仍按新任务派发。
  */
+
+import { detectSpecialistMentions } from './specialists.js';
 
 export type CancelTaskTarget =
   | { type: 'id'; id: string }
@@ -107,7 +110,9 @@ export const parseCancelTaskRequest = (message: string): CancelTaskRequest | nul
 
   const hasTaskNoun = TASK_NOUN.test(object);
   const idMatch = object.match(ID_TOKEN);
-  if (!hasTaskNoun && !idMatch && !isGenericObject(cleanObject(object))) return null;
+  const mentions = detectSpecialistMentions(object);
+  const hasSpecialistName = mentions.web || mentions.cua;
+  if (!hasTaskNoun && !idMatch && !hasSpecialistName && !isGenericObject(cleanObject(object))) return null;
 
   const cleaned = cleanObject(object);
   const cleanedId = cleaned.match(/^(main|task)(\d+)$/);

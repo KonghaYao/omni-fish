@@ -33,6 +33,15 @@ describe('Omni 角色边界', () => {
     expect(source).toContain('后台不绕过你直接向用户许诺/汇报，只能把结果回传给你，由你转述');
   });
 
+  it('默认提示词告知 Omni 可以显式点名两个后台专用 agent', () => {
+    expect(source).toContain('后台专用 agent：需要联网检索/核验资料时');
+    expect(source).toContain('在 delegate_task 的 message 里明确点名「网络搜索 agent」');
+    expect(source).toContain('在 CUA 开启且用户明确要求时点名「computer use agent」');
+    expect(source).toContain('宿主会把这类任务直接交给对应的独立后台 agent');
+    expect(source).toContain('一次任务只点名一个');
+    expect(source).toContain('不要只写「电脑操作」或「搜索」这类泛称');
+  });
+
   it('任务结果回传时主动、合并、简短汇报', () => {
     expect(source).toContain(
       '结果汇报：任务或任务群的详情/结果回传给你时，主动向用户统一汇报，不要沉默，也不要等用户追问',
