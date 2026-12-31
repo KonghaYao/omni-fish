@@ -7,7 +7,6 @@
  */
 export const DEFAULT_CONTEXT_TOKENS = 32768;
 export const CONTEXT_COMPACT_RATIO = 0.8;
-export const CONTEXT_FORCE_RATIO = 0.92;
 export const AUDIO_TOKENS_PER_UNIT = 8 + 12;
 export const VIDEO_EXTRA_TOKENS_PER_FRAME = 68;
 const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/u;
