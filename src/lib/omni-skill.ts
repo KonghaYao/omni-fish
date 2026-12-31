@@ -19,6 +19,8 @@ export const OMNI_ASYNC_SUBAGENTS_SKILL = {
   content: [
     '# omni 异步 subagent 派发',
     '',
+    '本 skill 只供后台主 agent 使用；omni 前台不执行本 skill，也不拆解任务，只负责将用户需求整理成一条完整任务派发。',
+    '',
     '收到以「【omni 委派 · ...】」开头的任务后，先调用 `skill` 工具加载本 skill，再开始处理。',
     '',
     '## 硬性要求',

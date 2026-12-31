@@ -100,8 +100,10 @@ window.__ModuleLoader__.load({
 .ofish-cam-preview.is-raised { bottom: 150px; }
 .ofish-cam-video {
   display: block; width: 100%; height: 100%; object-fit: cover;
-  transform: scaleX(-1); background: #000;
+  background: #000;
 }
+/* 仅前摄预览做水平镜像；后摄保持真实朝向（上行帧不受影响）。 */
+.ofish-cam-video.is-mirrored { transform: scaleX(-1); }
 .ofish-cam-label {
   position: absolute; left: 6px; top: 5px; padding: 1px 5px; border-radius: 5px;
   font-size: 9px; font-weight: 700; letter-spacing: .4px; line-height: 1.5;
@@ -830,6 +832,12 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary,#6b7280);
 }
 .ofish-orb-control-wrap.is-on .ofish-orb-control-label { color: var(--ofish-accent,#2563eb); font-weight: 600; }
+.ofish-camera-hint {
+  padding: 2px 8px; border-radius: 999px;
+  background: rgba(37,99,235,.06);
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 10.5px; line-height: 1.5; white-space: nowrap;
+}
 .ofish-launcher-badge {
   position: absolute; top: 2px; right: 2px; z-index: 5;
   width: 20px; height: 20px;
@@ -1040,6 +1048,7 @@ window.__ModuleLoader__.load({
         const iconChat = (size) => svg(size || 20, h(React.Fragment, null, h('path', { d: 'M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z' }), h('circle', { cx: 8, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }), h('circle', { cx: 12, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }), h('circle', { cx: 16, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' })));
         const iconAlert = (size) => svg(size || 14, h(React.Fragment, null, h('path', { d: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }), h('path', { d: 'M12 9v4M12 17h.01' })));
         const iconCamera = (size) => svg(size || 13, h(React.Fragment, null, h('path', { d: 'M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z' }), h('circle', { cx: 12, cy: 13, r: 3.2 })));
+        const iconCameraSwitch = (size) => svg(size || 13, h(React.Fragment, null, h('path', { d: 'M4 9a8 8 0 0 1 13.7-3.3L20 8' }), h('path', { d: 'M20 4v4h-4' }), h('path', { d: 'M20 15a8 8 0 0 1-13.7 3.3L4 16' }), h('path', { d: 'M4 20v-4h4' })));
         const iconScreen = (size) => svg(size || 13, h(React.Fragment, null, h('rect', { x: 3, y: 4, width: 18, height: 12, rx: 2 }), h('path', { d: 'M8 20h8M12 16v4' })));
         const iconSettings = (size) => svg(size || 15, h(React.Fragment, null, h('path', {
             d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
@@ -2167,6 +2176,10 @@ void main() {
             const soundMutedRef = useRef(false);
             const speakingTimerRef = useRef(null);
             const [cameraOn, setCameraOn] = useState(false);
+            const [cameraFacing, setCameraFacing] = useState('user');
+            const [cameraDeviceCount, setCameraDeviceCount] = useState(0);
+            const [cameraSwitching, setCameraSwitching] = useState(false);
+            const [cameraPreviewVersion, setCameraPreviewVersion] = useState(0);
             const [screenOn, setScreenOn] = useState(false);
             const videoMode = video || screenOn;
             const [bottomBarH, setBottomBarH] = useState(0);
@@ -2177,6 +2190,11 @@ void main() {
             const micRef = useRef(null);
             const camRef = useRef(null);
             const camPreviewRef = useRef(null);
+            const cameraFacingRef = useRef('user');
+            const cameraSwitchingRef = useRef(false);
+            const cameraGenRef = useRef(0);
+            const videoRef = useRef(video);
+            videoRef.current = video;
             const screenRef = useRef(null);
             const playRef = useRef(null);
             const msgListRef = useRef(null);
@@ -2672,6 +2690,8 @@ void main() {
                 }
             };
             const stopCamera = () => {
+                // 让仍在等待 getUserMedia 的旧启动失效，避免切换/关闭后旧流回填。
+                cameraGenRef.current += 1;
                 setCameraOn(false);
                 const c = camRef.current;
                 if (!c)
@@ -2708,13 +2728,133 @@ void main() {
                     return label + '正被其他程序占用，请关闭占用程序后重试。';
                 return label + '不可用：' + (msg || name || '未知错误');
             };
+            const cameraFacingText = (facing) => (facing === 'environment' ? '后摄' : '前摄');
+            const cameraFacingPattern = (facing) => facing === 'environment'
+                ? /(?:back|rear|environment|后置|后摄|背面)/i
+                : /(?:front|user|内建|内置|前置|前摄|facetime)/i;
+            const facingFromStream = (stream) => {
+                let track = null;
+                try {
+                    track = stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks()[0] || null : null;
+                }
+                catch {
+                    /* 忽略 */
+                }
+                if (!track)
+                    return '';
+                if (typeof track.getSettings === 'function') {
+                    try {
+                        const settings = track.getSettings() || {};
+                        if (settings.facingMode === 'environment' || settings.facingMode === 'user')
+                            return settings.facingMode;
+                    }
+                    catch {
+                        /* 忽略 */
+                    }
+                }
+                const label = String(track.label || '');
+                if (cameraFacingPattern('environment').test(label))
+                    return 'environment';
+                if (cameraFacingPattern('user').test(label))
+                    return 'user';
+                return '';
+            };
+            const refreshCameraDevices = async () => {
+                if (typeof navigator === 'undefined' ||
+                    !navigator.mediaDevices ||
+                    typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+                    return;
+                }
+                try {
+                    const devices = await navigator.mediaDevices.enumerateDevices();
+                    const count = devices.filter((device) => device.kind === 'videoinput').length;
+                    setCameraDeviceCount(count);
+                }
+                catch {
+                    /* 枚举失败时保留上一次结果 */
+                }
+            };
+            const requestCameraStream = async (facing) => {
+                const md = navigator.mediaDevices;
+                if (!md || typeof md.getUserMedia !== 'function') {
+                    throw new Error('当前环境不支持摄像头采集，请在浏览器中打开 Web GUI 并允许摄像头权限。');
+                }
+                const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+                let stream = await md.getUserMedia({ video: { facingMode: { ideal: facing }, ...size } });
+                let actual = facingFromStream(stream);
+                if (actual === facing)
+                    return { stream, facing: actual };
+                // facingMode 不可靠时（浏览器忽略 ideal 或不支持该约束），按设备标签回退到目标朝向。
+                if (typeof md.enumerateDevices === 'function') {
+                    try {
+                        const devices = await md.enumerateDevices();
+                        const videoInputs = devices.filter((device) => device.kind === 'videoinput');
+                        if (videoInputs.length > 1) {
+                            let currentId = '';
+                            try {
+                                const currentTrack = stream.getVideoTracks()[0];
+                                const settings = currentTrack && typeof currentTrack.getSettings === 'function' ? currentTrack.getSettings() : null;
+                                currentId = settings && settings.deviceId ? String(settings.deviceId) : '';
+                            }
+                            catch {
+                                /* 忽略 */
+                            }
+                            const matcher = cameraFacingPattern(facing);
+                            const candidate = videoInputs.find((device) => String(device.deviceId || '') !== currentId && matcher.test(String(device.label || '')));
+                            if (candidate) {
+                                try {
+                                    const next = await md.getUserMedia({
+                                        video: { deviceId: { exact: candidate.deviceId }, ...size },
+                                    });
+                                    const nextFacing = facingFromStream(next);
+                                    if (nextFacing === facing || nextFacing === '') {
+                                        try {
+                                            stream.getTracks().forEach((track) => track.stop());
+                                        }
+                                        catch {
+                                            /* 忽略 */
+                                        }
+                                        stream = next;
+                                        actual = nextFacing || facing;
+                                        return { stream, facing: actual };
+                                    }
+                                    try {
+                                        next.getTracks().forEach((track) => track.stop());
+                                    }
+                                    catch {
+                                        /* 忽略 */
+                                    }
+                                }
+                                catch {
+                                    /* 回退失败时继续使用原流 */
+                                }
+                            }
+                        }
+                    }
+                    catch {
+                        /* 回退失败时继续使用原流 */
+                    }
+                }
+                return { stream, facing: actual || facing };
+            };
             const startCamera = async () => {
                 if (camRef.current)
-                    return;
+                    return { ok: true, facing: cameraFacingRef.current, canceled: false, message: '' };
+                const gen = cameraGenRef.current + 1;
+                cameraGenRef.current = gen;
+                const requestedFacing = cameraFacingRef.current;
                 try {
-                    const stream = await navigator.mediaDevices.getUserMedia({
-                        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-                    });
+                    const opened = await requestCameraStream(requestedFacing);
+                    const { stream, facing } = opened;
+                    if (gen !== cameraGenRef.current) {
+                        try {
+                            stream.getTracks().forEach((track) => track.stop());
+                        }
+                        catch {
+                            /* 忽略 */
+                        }
+                        return { ok: false, facing: '', canceled: true, message: '' };
+                    }
                     const videoEl = document.createElement('video');
                     videoEl.autoplay = true;
                     videoEl.muted = true;
@@ -2756,11 +2896,23 @@ void main() {
                     };
                     const timer = setInterval(sendFrame, 1000);
                     camRef.current = { stream, video: videoEl, canvas, timer };
+                    if (facing !== requestedFacing) {
+                        // 浏览器返回了不同朝向（例如单摄像头设备忽略 facingMode）：以实际朝向为准。
+                        cameraFacingRef.current = facing;
+                        setCameraFacing(facing);
+                    }
                     setCameraOn(true);
+                    setCameraPreviewVersion((version) => version + 1);
+                    void refreshCameraDevices();
+                    return { ok: true, facing, canceled: false, message: '' };
                 }
                 catch (error) {
+                    if (gen !== cameraGenRef.current)
+                        return { ok: false, facing: '', canceled: true, message: '' };
+                    const message = describeAvError('camera', error);
                     setCameraOn(false);
-                    setAvError(describeAvError('camera', error));
+                    setAvError(message);
+                    return { ok: false, facing: '', canceled: false, message };
                 }
             };
             const stopScreen = () => {
@@ -2889,6 +3041,61 @@ void main() {
                 }
                 setVideo(false);
                 stopCamera();
+            };
+            const switchCameraFacing = async () => {
+                if (cameraSwitchingRef.current)
+                    return;
+                if (cameraDeviceCount === 1) {
+                    setLocalError('当前设备只有一个摄像头，无法切换前/后摄。');
+                    return;
+                }
+                const previous = cameraFacingRef.current;
+                const next = previous === 'user' ? 'environment' : 'user';
+                cameraSwitchingRef.current = true;
+                setCameraSwitching(true);
+                setLocalError(null);
+                cameraFacingRef.current = next;
+                setCameraFacing(next);
+                // 摄像头关闭时只记录下一次打开要用的朝向；真正切换在 startCamera 里按新朝向打开。
+                if (!videoRef.current) {
+                    cameraSwitchingRef.current = false;
+                    setCameraSwitching(false);
+                    return;
+                }
+                // 先停掉旧帧（流 + 帧定时器 + 使待启动失效），再以新朝向重新打开。
+                if (camRef.current)
+                    stopCamera();
+                else
+                    cameraGenRef.current += 1;
+                const result = await startCamera();
+                if (!result.ok) {
+                    if (result.canceled) {
+                        cameraSwitchingRef.current = false;
+                        setCameraSwitching(false);
+                        return;
+                    }
+                    // 以新朝向打开失败：恢复原朝向并重新打开原摄像头。
+                    cameraFacingRef.current = previous;
+                    setCameraFacing(previous);
+                    setAvError(null);
+                    if (videoRef.current)
+                        await startCamera();
+                    setLocalError('切换摄像头失败' +
+                        (result.message ? '：' + result.message : '。') +
+                        ' 已恢复为' +
+                        cameraFacingText(previous) +
+                        '。');
+                }
+                else if (result.facing && result.facing !== next) {
+                    // 浏览器没有可用的目标朝向：startCamera 已按实际朝向回填状态，流继续可用。
+                    setLocalError('切换摄像头失败：浏览器没有返回' +
+                        cameraFacingText(next) +
+                        '画面，已保持' +
+                        cameraFacingText(result.facing) +
+                        '。');
+                }
+                cameraSwitchingRef.current = false;
+                setCameraSwitching(false);
             };
             const toggleScreen = (on) => {
                 if (on && videoControlsLocked) {
@@ -3168,7 +3375,19 @@ void main() {
                 else
                     stopCamera();
             }, [video]);
-            // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream
+            // 统计摄像头数量：挂载时枚举一次，权限授予后（startCamera 成功）与设备热插拔时刷新。
+            useEffect(() => {
+                void refreshCameraDevices();
+                const md = typeof navigator !== 'undefined' && navigator.mediaDevices ? navigator.mediaDevices : null;
+                if (!md || typeof md.addEventListener !== 'function')
+                    return undefined;
+                const handleDeviceChange = () => {
+                    void refreshCameraDevices();
+                };
+                md.addEventListener('devicechange', handleDeviceChange);
+                return () => md.removeEventListener('devicechange', handleDeviceChange);
+            }, []);
+            // 左下角摄像头预览：stream 与截帧共用同一个 MediaStream；切换摄像头后按新流重新挂载。
             useEffect(() => {
                 const v = camPreviewRef.current;
                 const c = camRef.current;
@@ -3191,7 +3410,7 @@ void main() {
                         /* 忽略 */
                     }
                 };
-            }, [cameraOn]);
+            }, [cameraOn, cameraPreviewVersion]);
             // 卸载清理
             useEffect(() => () => {
                 stopMic();
@@ -3719,6 +3938,28 @@ void main() {
                 disabled: cameraDisabled,
                 onClick: () => toggleCamera(!video),
             }, iconCamera(16)), h('span', { className: 'ofish-orb-control-label' }, '摄像头'));
+            const singleCamera = cameraDeviceCount === 1;
+            const facingCurrentLabel = cameraFacingText(cameraFacing);
+            const facingNextFacing = cameraFacing === 'user' ? 'environment' : 'user';
+            const facingNextLabel = cameraFacingText(facingNextFacing);
+            const facingDisabled = singleCamera || cameraSwitching;
+            const facingTitle = singleCamera
+                ? '当前设备只有一个摄像头，无法切换前/后摄'
+                : cameraSwitching
+                    ? '正在切换摄像头…'
+                    : '当前' + facingCurrentLabel + '，点击切换到' + facingNextLabel;
+            const cameraFacingControl = h('div', { className: 'ofish-orb-control-wrap', title: facingTitle }, h('button', {
+                type: 'button',
+                className: 'ofish-orb-control',
+                'aria-label': singleCamera
+                    ? '当前设备只有一个摄像头，无法切换前/后摄'
+                    : '切换摄像头：当前' + facingCurrentLabel + '，点击切换到' + facingNextLabel,
+                'aria-describedby': singleCamera ? 'ofish-camera-hint' : undefined,
+                'aria-busy': cameraSwitching,
+                title: facingTitle,
+                disabled: facingDisabled,
+                onClick: () => void switchCameraFacing(),
+            }, iconCameraSwitch(16)), h('span', { className: 'ofish-orb-control-label' }, facingCurrentLabel));
             const screenDisabled = videoControlsLocked && !screenOn;
             const screenControl = h('div', { className: 'ofish-orb-control-wrap' + (screenOn ? ' is-on' : '') }, h('button', {
                 type: 'button',
@@ -3775,7 +4016,11 @@ void main() {
                     })(),
                 }, h('span', { className: 'ofish-user-line-label' }, userLine.label), h('span', { className: 'ofish-user-line-text' }, userLine.text))
                 : null;
-            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed ? h('div', { className: 'ofish-orb-controls' }, cameraControl, screenControl, soundControl) : null), !collapsed
+            const orbArea = h('div', { className: 'ofish-orb-area' }, h('div', { className: 'ofish-orb-hero' }, orbWrap, !collapsed
+                ? h('div', { className: 'ofish-orb-controls' }, cameraControl, cameraFacingControl, screenControl, soundControl)
+                : null), !collapsed && singleCamera
+                ? h('div', { className: 'ofish-camera-hint', id: 'ofish-camera-hint', role: 'status' }, '当前设备只有一个摄像头，无法切换前/后摄')
+                : null, !collapsed
                 ? h('div', { className: 'ofish-status' }, h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }), h('span', null, statusLabel))
                 : null, !collapsed && (sessionBindingMismatch || sessionSwitchedDuringCall)
                 ? h('div', { className: 'ofish-session-warning', role: 'status' }, iconAlert(13), h('span', null, sessionBindingMismatch
@@ -4036,7 +4281,7 @@ void main() {
                     style: { bottom: previewBottom + 'px' },
                 }, h('video', {
                     ref: camPreviewRef,
-                    className: 'ofish-cam-video',
+                    className: 'ofish-cam-video' + (cameraFacing === 'user' ? ' is-mirrored' : ''),
                     autoPlay: true,
                     muted: true,
                     playsInline: true,

@@ -642,6 +642,53 @@ describe('摄像头与屏幕共享控件位于浮动层', () => {
   });
 });
 
+describe('摄像头前摄/后摄选择', () => {
+  it('cameraFacing 默认 user，并在 user / environment 间切换', () => {
+    const facing = stateByName('cameraFacing');
+    expect(facing, '缺少 cameraFacing 状态').toBeDefined();
+    expect(stringLiteralText(unwrapExpression(facing!.initializer!))).toBe('user');
+    expect(sourceFile.text).toMatch(/const next = previous === 'user' \? 'environment' : 'user';/);
+  });
+
+  it('用 facingMode ideal 请求摄像头，并枚举 videoinput 判断单摄像头', () => {
+    expect(sourceFile.text).toMatch(/facingMode: \{ ideal: facing \}/);
+    expect(sourceFile.text).toContain('navigator.mediaDevices.enumerateDevices()');
+    expect(sourceFile.text).toMatch(/device\.kind === 'videoinput'/);
+    expect(sourceFile.text).toMatch(/cameraDeviceCount === 1/);
+  });
+
+  it('浮动层显示当前前摄/后摄选择，单摄像头时禁用并提示', () => {
+    const floating = requireOverlayComponent();
+    const strings = reachableStrings(reachableFunctions(floating.node));
+    expect([...strings]).toContain('前摄');
+    expect([...strings]).toContain('后摄');
+    expect([...strings].some((value) => /只有一个摄像头/.test(value))).toBe(true);
+    expect(sourceFile.text).toMatch(/const facingDisabled = singleCamera \|\| cameraSwitching;/);
+    expect(sourceFile.text).toMatch(/disabled: facingDisabled/);
+  });
+
+  it('切换前先停掉旧摄像头流/定时器，失败时回退原朝向', () => {
+    const fn = namedFunctions.get('switchCameraFacing');
+    expect(fn, '缺少 switchCameraFacing 实现').toBeDefined();
+    const text = sourceFile.text.slice(fn!.getStart(), fn!.getEnd());
+    expect(text).toMatch(/if \(camRef\.current\) stopCamera\(\);/);
+    expect(text).toMatch(/const result = await startCamera\(\);/);
+    expect(text).toMatch(/cameraFacingRef\.current = previous;/);
+    expect(text).toContain('已恢复为');
+  });
+
+  it('只有前摄预览镜像，后摄与上行帧不镜像', () => {
+    expect(sourceFile.text).toMatch(/\.ofish-cam-video\.is-mirrored \{ transform: scaleX\(-1\); \}/);
+    expect(sourceFile.text).toMatch(
+      /className: 'ofish-cam-video' \+ \(cameraFacing === 'user' \? ' is-mirrored' : ''\)/,
+    );
+    const startFn = namedFunctions.get('startCamera');
+    expect(startFn, '缺少 startCamera 实现').toBeDefined();
+    const text = sourceFile.text.slice(startFn!.getStart(), startFn!.getEnd());
+    expect(text).not.toContain('scaleX');
+  });
+});
+
 describe('消息详情与设置的默认态（首次进入自动显示设置）', () => {
   it('messagesOpen 默认 false；无 localStorage 偏好时直接展开并打开 settingsOpen', () => {
     const messages = stateByName('messagesOpen');
