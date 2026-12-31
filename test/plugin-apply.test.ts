@@ -46,6 +46,7 @@ const EXPECTED_ROUTES = [
   '/api/omni-fish/v4/voice',
   '/api/omni-fish/v4/system-prompt',
   '/api/omni-fish/v4/cua',
+  '/api/omni-fish/v4/trigger',
   '/api/omni-fish/v4/browser-url',
   '/api/omni-fish/v4/open-browser',
 ];
@@ -321,6 +322,8 @@ describe('apply() 插件装配', () => {
       hasKey: boolean;
       cua: boolean;
       cuaAvailable: boolean;
+      triggerEnabled: boolean;
+      triggerWord: string;
       keyRef: string;
       voiceOptions: Array<{ value: string }>;
     };
@@ -332,6 +335,8 @@ describe('apply() 插件装配', () => {
       hasKey: false,
       cua: false,
       cuaAvailable: false,
+      triggerEnabled: false,
+      triggerWord: 'omni',
       keyRef: 'MINICPM_O_API_KEY',
     });
     expect(config.voiceOptions.map((option) => option.value)).toEqual(['zh', 'en']);

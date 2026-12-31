@@ -17,6 +17,7 @@ import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
+import { DEFAULT_TRIGGER_WORD, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
 import { MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
@@ -106,6 +107,8 @@ export function apply(ctx, config = {}) {
         quality: config.quality === 'hd' ? 'hd' : 'sd',
         systemPrompt: typeof config.systemPrompt === 'string' ? config.systemPrompt : '',
         cua: config.cua === true,
+        triggerEnabled: config.triggerEnabled === true,
+        triggerWord: normalizeTriggerWord(config.triggerWord),
     };
     try {
         const saved = JSON.parse(readFileSync(PREFS_PATH, 'utf8'));
@@ -123,6 +126,10 @@ export function apply(ctx, config = {}) {
             prefs.voiceRef = saved.voiceRef;
         if (saved && typeof saved.cua === 'boolean')
             prefs.cua = saved.cua;
+        if (saved && typeof saved.triggerEnabled === 'boolean')
+            prefs.triggerEnabled = saved.triggerEnabled;
+        if (saved && typeof saved.triggerWord === 'string')
+            prefs.triggerWord = normalizeTriggerWord(saved.triggerWord);
     }
     catch {
         /* 无本地偏好或解析失败：用默认值 */
@@ -130,7 +137,12 @@ export function apply(ctx, config = {}) {
     const defaultSystemPrompt = typeof config.systemPrompt === 'string' && config.systemPrompt !== '' ? config.systemPrompt : DEFAULT_SYSTEM_PROMPT;
     const effectiveSystemPrompt = () => {
         const base = prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt;
-        return prefs.cua ? `${base}\n\n${CUA_SYSTEM_PROMPT}` : base;
+        const parts = [base];
+        if (prefs.cua)
+            parts.push(CUA_SYSTEM_PROMPT);
+        if (prefs.triggerEnabled)
+            parts.push(buildTriggerWordPrompt(prefs.triggerWord));
+        return parts.join('\n\n');
     };
     /** tts_prompt_audio 的上线形状：audioRef（semantic-v5 协议的 audioRefSchema）或 raw（裸 base64，兼容旧端点）。 */
     const ttsPromptShape = config.ttsPromptShape === 'raw' ? 'raw' : 'audioRef';
@@ -204,6 +216,8 @@ export function apply(ctx, config = {}) {
             refAudioLang: prefs.refAudioLang,
             voiceRef: prefs.voiceRef,
             cua: prefs.cua,
+            triggerEnabled: prefs.triggerEnabled,
+            triggerWord: prefs.triggerWord,
         }, null, 2), 'utf8');
     };
     let historyCleaned = false;
@@ -1510,6 +1524,10 @@ export function apply(ctx, config = {}) {
                 prefs.quality = body.quality;
             if (body.cua === true || body.cua === false)
                 prefs.cua = body.cua;
+            if (body.triggerEnabled === true || body.triggerEnabled === false)
+                prefs.triggerEnabled = body.triggerEnabled;
+            if (typeof body.triggerWord === 'string')
+                prefs.triggerWord = normalizeTriggerWord(body.triggerWord);
         }
         return { ...prefs };
     };
@@ -1697,6 +1715,8 @@ export function apply(ctx, config = {}) {
             quality: prefs.quality,
             cua: prefs.cua,
             cuaAvailable: isAgentDesktopAvailable(),
+            triggerEnabled: prefs.triggerEnabled,
+            triggerWord: prefs.triggerWord,
             hasKey: (await resolveApiKey()) !== '',
             keyRef,
             systemPrompt: prefs.systemPrompt,
@@ -1838,6 +1858,28 @@ export function apply(ctx, config = {}) {
             try {
                 await savePrefsFile();
                 sendJson(res, { ok: true, cua: prefs.cua, cuaAvailable: isAgentDesktopAvailable() });
+            }
+            catch (error) {
+                sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);
+            }
+        },
+    });
+    register({
+        kind: 'exact',
+        path: '/api/omni-fish/v4/trigger',
+        handler: async (req, res) => {
+            try {
+                const body = await readJson(req);
+                const inputWord = body.word !== undefined ? body.word : prefs.triggerWord;
+                if (!isValidTriggerWordInput(inputWord)) {
+                    sendJson(res, { ok: false, error: '触发词过长（最多 64 个字符）' }, 400);
+                    return;
+                }
+                const word = normalizeTriggerWord(inputWord);
+                prefs.triggerEnabled = body.enabled === true;
+                prefs.triggerWord = word || DEFAULT_TRIGGER_WORD;
+                await savePrefsFile();
+                sendJson(res, { ok: true, triggerEnabled: prefs.triggerEnabled, triggerWord: prefs.triggerWord });
             }
             catch (error) {
                 sendJson(res, { ok: false, error: String(error?.message ?? error) }, 500);

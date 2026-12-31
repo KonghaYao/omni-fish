@@ -49,6 +49,7 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     onEvent: (ev: any) => any;
     onSession: (ev: any) => any;
     fcDuplex = false;
+    init: any = null;
     ws: any = null;
     closed = false;
     toolResults: Array<{ toolCallId: string; content: string }> = [];
@@ -62,6 +63,7 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     }
 
     async connect(init: any) {
+      this.init = init;
       // 与真实客户端在 session.init 时一致：fc_duplex 决定 standalone 等能力。
       this.fcDuplex = init?.fc_duplex === true;
     }
@@ -516,5 +518,24 @@ describe('host delegate_task 事件流', () => {
     const delivery = exact.steer.mock.calls[0][0].content[0].text;
     expect(delivery).toContain('提醒我明天七点开会');
     expect(delivery).not.toContain('【用户原话（ASR，仅供核对）】');
+  });
+});
+
+describe('语音触发词配置', () => {
+  it('默认关闭且默认词为 omni，可通过 /trigger 配置并进入 session init 的系统提示词', async () => {
+    const triggerRoute = harness.routes.find((item) => item.path === '/api/omni-fish/v4/trigger');
+    expect(triggerRoute?.handler).toBeDefined();
+    const req = Readable.from([Buffer.from(JSON.stringify({ enabled: true, word: '小助手' }))]);
+    const res = createResponse();
+    await triggerRoute!.handler!(req, res);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, triggerEnabled: true, triggerWord: '小助手' });
+
+    const client = await startSession();
+    const promptText = (client.init?.system?.segments ?? []).map((segment: any) => segment.text).join('\n');
+    expect(promptText).toContain('语音触发词模式');
+    expect(promptText).toContain('触发词：小助手');
+    expect(promptText).toContain('没有听到触发词时保持静默');
+    expect(promptText).toContain('30 秒');
   });
 });

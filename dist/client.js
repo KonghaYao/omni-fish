@@ -2127,6 +2127,8 @@ void main() {
                 defaultSystemPrompt: '',
                 cua: false,
                 cuaAvailable: false,
+                triggerEnabled: false,
+                triggerWord: 'omni',
             });
             const [status, setStatus] = useState({
                 status: 'idle',
@@ -2160,6 +2162,10 @@ void main() {
             const [cuaAvailable, setCuaAvailable] = useState(false);
             const [savingCua, setSavingCua] = useState(false);
             const [cuaMsg, setCuaMsg] = useState(null);
+            const [triggerEnabled, setTriggerEnabled] = useState(false);
+            const [triggerWord, setTriggerWord] = useState('omni');
+            const [savingTrigger, setSavingTrigger] = useState(false);
+            const [triggerMsg, setTriggerMsg] = useState(null);
             // ---- 音视频（麦克风/摄像头/播放） ----
             const [avError, setAvError] = useState(null);
             const [speaking, setSpeaking] = useState(false);
@@ -2245,6 +2251,8 @@ void main() {
                     setVoiceRef(typeof c.voiceRef === 'string' ? c.voiceRef : '');
                     setCua(c.cua === true);
                     setCuaAvailable(c.cuaAvailable === true);
+                    setTriggerEnabled(c.triggerEnabled === true);
+                    setTriggerWord(typeof c.triggerWord === 'string' && c.triggerWord.trim() !== '' ? c.triggerWord : 'omni');
                     setConfigLoaded(true);
                 })
                     .catch(() => { });
@@ -3238,6 +3246,39 @@ void main() {
                     .catch((err) => setCuaMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
                     .finally(() => setSavingCua(false));
             };
+            const saveTrigger = () => {
+                if (savingTrigger)
+                    return;
+                const word = (triggerWord || '').trim() || 'omni';
+                if (word.length > 64) {
+                    setTriggerMsg({ ok: false, text: '触发词过长（最多 64 个字符）' });
+                    return;
+                }
+                setSavingTrigger(true);
+                setTriggerMsg(null);
+                fetch('/api/omni-fish/v4/trigger', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: triggerEnabled, word }),
+                })
+                    .then((r) => r.json().catch(() => ({ ok: false })))
+                    .then((res) => {
+                    if (res && res.ok !== false) {
+                        setTriggerEnabled(res.triggerEnabled === true);
+                        setTriggerWord(typeof res.triggerWord === 'string' ? res.triggerWord : word);
+                        setTriggerMsg({ ok: true, text: '已保存（下次开始通话生效）' });
+                        setConfig((c) => Object.assign({}, c, {
+                            triggerEnabled: res.triggerEnabled === true,
+                            triggerWord: typeof res.triggerWord === 'string' ? res.triggerWord : word,
+                        }));
+                    }
+                    else {
+                        setTriggerMsg({ ok: false, text: '保存失败：' + ((res && res.error) || '未知错误') });
+                    }
+                })
+                    .catch((err) => setTriggerMsg({ ok: false, text: '保存失败：' + String((err && err.message) || err) }))
+                    .finally(() => setSavingTrigger(false));
+            };
             const saveVoice = () => {
                 if (savingVoice)
                     return;
@@ -3879,6 +3920,28 @@ void main() {
                 ? h('div', {
                     className: 'ofish-inline-msg ' + (cuaMsg.ok ? 'is-ok' : 'is-err'),
                 }, cuaMsg.text)
+                : null), h(Section, {
+                title: '语音触发词',
+                extra: h('span', { className: 'ofish-tag' + (triggerEnabled ? ' is-ok' : '') }, triggerEnabled ? '已开启' : '关闭'),
+            }, h('div', { className: 'ofish-inline', style: { justifyContent: 'space-between', gap: 10 } }, h('span', { className: 'ofish-field-label', style: { marginBottom: 0 } }, '启用语音触发词'), h(Switch, {
+                checked: triggerEnabled,
+                disabled: savingTrigger,
+                onChange: setTriggerEnabled,
+                label: '语音触发词模式',
+            })), h('div', { className: 'ofish-field' }, h('div', { className: 'ofish-field-label' }, '触发词'), h('input', {
+                type: 'text',
+                className: 'ofish-input',
+                value: triggerWord,
+                placeholder: 'omni',
+                disabled: savingTrigger,
+                onChange: (event) => setTriggerWord(event.target.value),
+            })), h('div', { className: 'ofish-help' }, '默认关闭，默认触发词为 omni。开启后会在系统提示词中要求 omni 只有听到触发词才回应或执行任务；触发一次后保持约 30 秒。软性提示词约束，不拦截音频上行；下次开始通话生效。'), h('div', { className: 'ofish-inline' }, h('button', {
+                type: 'button',
+                className: 'ofish-btn ofish-btn--primary',
+                disabled: savingTrigger,
+                onClick: saveTrigger,
+            }, savingTrigger ? '保存中…' : '保存触发词')), triggerMsg
+                ? h('div', { className: 'ofish-inline-msg ' + (triggerMsg.ok ? 'is-ok' : 'is-err') }, triggerMsg.text)
                 : null), h(Section, { title: '麦克风与摄像头权限' }, h('div', { className: 'ofish-help' }, '声音和视频录制默认开启。若被系统或浏览器拒绝，请在地址栏站点权限或系统「隐私与安全性」中允许访问后点「重试授权」。'), IS_DESKTOP
                 ? h('button', {
                     type: 'button',

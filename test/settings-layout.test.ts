@@ -5,7 +5,7 @@
  * 不能直接在 Node / Vitest 里 import 执行。这里不运行 React，只用 TypeScript 编译器 API
  * 解析 settingsPane 的子节点树，从语义上校验设置页卡片的顺序与合并关系：
  *
- *   服务连接（合并 endpoint + API Key） → 系统提示词 → 麦克风与摄像头权限 → 声音 → 脚注
+ *   服务连接（合并 endpoint + API Key） → 系统提示词 → CUA → 语音触发词 → 麦克风与摄像头权限 → 声音 → 脚注
  *
  * 断言都基于 AST（h 调用、Section 调用、props、input 节点），不依赖源码的空白/换行/引号风格。
  */
@@ -315,13 +315,13 @@ const sectionCards: SectionCard[] = topLevelChildren.flatMap((node, childIndex) 
 });
 
 describe('settings tab layout', () => {
-  it('存在 5 张顶层卡片，且顺序为 服务连接 → 系统提示词 → CUA · 桌面操作 → 麦克风与摄像头权限 → 声音', () => {
-    expect(sectionCards.map((card) => card.title)).toHaveLength(5);
+  it('存在 6 张顶层卡片，且顺序为 服务连接 → 系统提示词 → CUA · 桌面操作 → 语音触发词 → 麦克风与摄像头权限 → 声音', () => {
+    expect(sectionCards.map((card) => card.title)).toHaveLength(6);
 
     const titles = sectionCards.map((card) => card.title ?? '');
     // 合并后的卡片仍以「服务连接」命名（允许带后缀，如“服务连接与 API Key”）。
     expect(titles[0]).toContain('服务连接');
-    expect(titles.slice(1)).toEqual(['系统提示词', 'CUA · 桌面操作', '麦克风与摄像头权限', '声音']);
+    expect(titles.slice(1)).toEqual(['系统提示词', 'CUA · 桌面操作', '语音触发词', '麦克风与摄像头权限', '声音']);
 
     // 服务连接之后不允许再出现单独的 API Key 顶层卡片。
     expect(
