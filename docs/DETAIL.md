@@ -21,10 +21,10 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 - 未连接时的回复 MQ：`.omni-outbox.json` 持久保存 `omni_reply` 的积压回复（同 taskId+text 去重）；omni 新会话 `session.created` 后按入队顺序用 `input.standalone_event`（「【后台任务结果 <taskId>】」）补发并收尾任务；纯语音会话（`fc_duplex=false`）无法发 standalone 时保留队列到下次 tools 会话，`/status` 有 `outbox: { pending, blocked, ... }` 摘要。
 - CUA 桌面操作：设置页「CUA · 桌面操作」开关；开启后 DSH 主 agent 才会拿到 `agent_desktop` 工具（调用全局 agent-desktop CLI），关闭时不注册；omni 提示词会在开关开启时追加桌面委托、屏幕共享、危险操作确认与用户最终检查指令。桌面操作默认 headless。
 - 声音设置：`refAudioLang`（zh / en 内置音色）在主区域；`voiceRef`（本地 16kHz 单声道 PCM16 WAV → `session.init.tts_prompt_audio` 的 `audioRef` 形状）收在「高级 · 私有化部署」折叠区（默认收起）——音色克隆需要私有化部署，托管端点会忽略。`/status.voiceCheck` 按 `session.created` 回执核对是否采用（ok / replaced / unreported）。
-- 对话历史持久化（`.omni-history.json`）与上下文注入（新会话把最近 20 条 / 约 6000 字符历史注入 `system.segments`）。
+- 对话历史持久化（`.omni-history.json`）；新会话不注入原始对话，只注入 system prompt、compact 与衔接提示。
 - 用户语音转写（可选）：DSH 启用 voice-input bundle 并准备好 provider 时，主机侧把麦克风 PCM16 按 20ms 帧做能量端点分割，包成 16k 单声道 WAV 交给 DSH `speechToText`，结果以 `role: user` 写入 transcript；未启用时完全静默、不缓存音频。
 - transcript 记录：omni 每次工具调用都会记一条 `tool` 角色消息（如 `delegate_task：<message>`）；同一轮 omni 语音的相邻 `assistant` 分片会在 3 秒窗口内合并为一条，重复分片会被丢弃。
-- 滚动长期记忆：实时上下文用量优先读取 MiniCPM metrics 的 `kv_cache_length`/`context_tokens`（缺失则本地 token 估算），达到 80% 时后台用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`；压缩成功后清理该边界之前的 transcript、丢弃旧 MiniCPM 会话，并用 compact + 任务清单 + 边界之后的新消息重建会话。新压缩只保留用户长期信息、长期约定、重要项目背景（目标 600–1200 字、上限 2000 字），不记录助手/后台实现细节和临时进度。delegate_task 任务清单由宿主从任务记录生成并拼进长期记忆段（运行中优先，最多 5 条/1200 字），不要求 omni 输出。新会话按「系统提示词 → 长期记忆（compact + 任务清单）→ 最近未压缩对话」注入。
+- 滚动长期记忆：实时上下文用量优先读取 MiniCPM metrics 的 `kv_cache_length`/`context_tokens`（缺失则本地 token 估算），达到 80% 时后台用 subagent 整体压缩/改写进 `.omni-memory.json` 的 `compact`；压缩成功后清理该边界之前的 transcript、丢弃旧 MiniCPM 会话，并用 compact + 任务清单的衔接提示重建会话。新压缩只保留用户长期信息、长期约定、重要项目背景（目标 600–1200 字、上限 2000 字），不记录助手/后台实现细节和临时进度。delegate_task 任务清单由宿主从任务记录生成并拼进衔接提示段（运行中优先，最多 5 条/1200 字），不要求 omni 输出。新会话按「系统提示词 → 长期记忆 compact → 衔接提示（任务清单 + 继续提示）」注入，不再带原始对话。通话结束时也会后台补写一次 compact（不清理 transcript），短会话也能形成记忆。
 - 系统提示词可在设置页编辑（覆盖值存 `.omni-prefs.json`，留空恢复默认）。
 
 ## 使用
@@ -46,7 +46,7 @@ Omni 前台只做实时交流、理解需求并把外部工作整理成一条完
 ## 限制
 
 - semantic-v5 托管端点实测不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason='unreported'`），且文档称 v5 不上传本机参考音频——自定义音色在托管端不可用，实际音色仍由 `ref_audio_lang` 选 zh / en；`voiceRef` 只在私有化部署（或 v4/其他方言）可能有效，设置页里收在「高级 · 私有化部署」折叠区。
-- 麦克风语音转写依赖可选的 DSH speechToText；未启用 voice-input bundle 时历史里的 `user` 角色仅记录文本输入，圆球下方会退回显示最新委派任务文本。
-- 历史注入有上限（最近未压缩对话 20 条 / 约 6000 字符）；更旧内容由长期记忆 compact 承载，压缩失败会保留旧记忆。
+- 麦克风语音转写依赖可选的 DSH speechToText；未启用 voice-input bundle 时历史里的 `user` 角色仅记录文本输入。新会话不注入原始历史，因此用户原话不会直接进入前台上下文，compact 只能从任务与已记录文本中总结用户需求。
+- 新会话不注入原始历史；更旧内容只由长期记忆 compact 承载，压缩失败会保留旧记忆。会话结束会补写 compact。
 - 需要 DSH 0.2.2+；在 0.2.2-rc.5 上验证。
 - CUA 依赖全局 agent-desktop 与 macOS 辅助功能/屏幕录制权限；完成后必须让用户本人检查结果。

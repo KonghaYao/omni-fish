@@ -19,7 +19,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **工具回复结果**：无论默认主任务还是兼容的独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。若 omni 当时未连接（或纯语音会话发不了 standalone），回复会进入持久 MQ（`.omni-outbox.json`），等新会话建立后按入队顺序一次性补发。
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。
-- **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时按 `system prompt → 长期记忆（compact + 宿主生成的 delegate_task 任务清单）→ 最近的未压缩对话` 的顺序注入 `session.init.system.segments`；compact 改为用户档案/长期偏好与约定/重要项目背景三节，目标 600–1200 字、上限 2000 字；delegate_task 任务清单不再让 omni 输出，由宿主从任务记录确定性生成并拼入同一记忆段（运行中优先，最多 5 条/1200 字）。实时会话上下文优先读取模型 metrics 的 `kv_cache_length`/`context_tokens`，缺失时用本地 token 估算；达到 80% 时后台异步 compact，完成后清掉对应旧消息并用 compact 重建会话。手动触发接口 `POST /api/omni-fish/v4/compact`。
+- **长时记忆（滚动 compact）**：对话历史持久化到 `.omni-history.json`；变旧的对话会被一个 subagent **整体压缩**成一段长期记忆（`.omni-memory.json` 的 `compact`），每次压缩都基于「旧 compact + 新变旧的对话」**重写**整段记忆。新会话启动时只注入 `system prompt（含用户端设备标签）→ 长期记忆 compact → 衔接提示（宿主生成的 delegate_task 任务清单 + 继续提示）` 三段，不再注入最近原始对话；compact 改为用户档案/长期偏好与约定/重要项目背景三节，目标 600–1200 字、上限 2000 字；delegate_task 任务清单由宿主从任务记录确定性生成，运行中优先、最多 5 条/1200 字。实时会话上下文优先读取模型 metrics 的 `kv_cache_length`/`context_tokens`，缺失时用本地 token 估算；达到 80% 时后台异步 compact，完成后清掉对应旧消息并用 compact 重建会话；会话结束时也会后台写一次 compact（不清理 transcript）。手动触发接口 `POST /api/omni-fish/v4/compact`。
 - **用户语音转写（可选）**：DSH 启用 `@deepseek-ai/dsh-experimental-voice-input-bundle` 并准备好 provider 后，omni-fish 会按句把麦克风语音转写到 transcript（`role: user`，可用本地 SenseVoice 或所选 provider）；未启用时静默跳过，界面仍会显示最新委派任务文本。委派时会把最近已转写的用户原话附加到送达主 agent/subagent 的任务文本后（ASR 仅供参考，和 omni 描述不一致时以用户原话为准），并避免重复注入；需要 provider 已准备模型。
 - **语音触发词（软性，已临时隐藏）**：默认关闭、默认 `omni` 的提示词级触发词约束经实测无效，设置项与提示词注入已临时隐藏，见 [issue #1](https://github.com/KonghaYao/omni-fish/issues/1)；后续需改用本地 KWS 硬门控后再恢复。
 - **静音模式**：展开浮窗后可点圆球旁的「静音」按钮关闭 omni 的语音播放；静音时圆球左上角显示红色叉 + 声音图标，点击徽标可取消静音。此模式只静音 omni 输出，麦克风仍可继续听你说话。
@@ -62,8 +62,8 @@ flowchart LR
    - 主任务（兼容路径）：`agent.steer(message)` 把需求插话进 DSH 主 agent 的当前回合，本次 `tool_call_id` 登记到任务上；主 agent 完成任务后**主动调用 `omni_reply` 工具**，宿主在工具里把 `text` 通过 `input.tool_result` 回填给 omni（同一主任务里挂起的多个调用各回一次，带 `[task_id: main-N]`）。`agent/turn-stopping` 不再自动转发文本：若 agent 没调用工具，宿主会 steer 一句提醒；连续提醒仍无回复时才延迟兜底一次。只有找不到挂起 tool call 时才回退用 `input.standalone_event` 推「【后台任务结果 …】」。
    - 独立任务（兼容路径）：message 含「独立执行」时，通过 `ctx.subagents.startActivation()` 起 subagent 执行，完成后回填 `input.tool_result`；追加用 `sendMessage`。
    - 重复调用即时合并（ack）：与任务正文或已有 `amendments` 规范化后完全相同的 `delegate_task`，如果当前会话还有挂起的 tool call，立即回一条「已在后台处理中」的 tool_result，不重复 steer、不新增 transcript、不增加 pending；首个有效调用继续等待最终结果。不同文本仍按追加（amendment）投递。新会话 `session.created` 会清掉旧会话的 pending tool call，避免旧 `toolCallId` 干扰提醒/回执。
-4. 对话历史持续写入 `.omni-history.json`；每次建立新会话时，把最近历史注入 `session.init.system.segments`，让 omni 在新会话里也记得之前的对话。
-5. 长期记忆：实时会话上下文达到 80% 时，后台用 subagent（label `omni-memory-compact`）把「旧 compact + 本次未压缩对话」**整体重写**成新的 `.omni-memory.json`；完成后清理该边界之前的 transcript，丢弃旧 MiniCPM 会话，并用 compact、任务清单和边界之后的新消息重建会话。同一时间只跑一次、180 秒超时；失败保留旧记忆。
+4. 对话历史持续写入 `.omni-history.json`；建立新会话时**不再注入原始对话历史**，只注入 system prompt、compact 和衔接提示。
+5. 长期记忆：实时上下文达到 80% 时后台用 subagent（label `omni-memory-compact`）把「旧 compact + 本次未压缩对话」整体重写成新的 `.omni-memory.json`；完成后清理该边界之前的 transcript，丢弃旧 MiniCPM 会话，并用 compact 与任务清单的衔接提示重建会话。通话结束/连接关闭时也会后台补一次 compact，确保短会话也有记忆可衔接；不清理 transcript。同一时间只跑一次、180 秒超时；失败保留旧记忆。
 
 ## 安装
 
@@ -136,8 +136,8 @@ pnpm check            # format:check + lint + typecheck + test + build
 
 - `.omni-history.json`：transcript（最多 400 条）+ tasks（最多 30 条），原子写 + 600ms debounce；加载时把 `running` 任务恢复为 `error`（「已中断（插件重载或 DSH 重启）」）。transcript 角色有 `user` / `assistant` / `task` / `agent` / `tool` / `error`；omni 每次工具调用都会记一条 `tool` 消息（形如 `delegate_task：<message>`），同一轮 omni 语音产生的相邻 `assistant` 分片会在 3 秒窗口内合并为一条。
 - `.omni-prefs.json`：`{ systemPrompt, refAudioLang, voiceRef, cua }`。
-- `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文（新的压缩只保留用户长期信息、长期约定、重要项目背景；不记录助手/后台的实现细节和临时进度；delegate_task 任务清单由宿主注入，不在 compact 中重复），`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（同毫秒边界会整组纳入，避免漏 entry；只有 `ts > compactedThrough` 的对话还会作为「最近未压缩对话」注入）。
-- 注入上限：长期记忆与 delegate_task 任务清单合并为一段注入；任务清单由宿主生成，运行中任务优先、再用最近完成/失败任务补足，最多 5 条/1200 字符；最近未压缩对话仍最多 **20 条** / 约 **6000 字符**（超出会截断）。完整检查项见 [常规检查](docs/ROUTINE_CHECKS.md)。
+- `.omni-memory.json`：`{ compact, compactedThrough, updatedAt }` —— 长期记忆：`compact` 是不断被整体改写的记忆正文（新的压缩只保留用户长期信息、长期约定、重要项目背景；不记录助手/后台的实现细节和临时进度；delegate_task 任务清单由宿主注入，不在 compact 中重复），`compactedThrough` 是已压缩覆盖的 transcript 时间戳游标（同毫秒边界会整组纳入，避免漏 entry）；新会话不注入原始 transcript，只使用 compact 与衔接提示。
+- 注入方式：system prompt（含用户端设备标签）＋长期记忆 compact＋衔接提示；任务清单由宿主生成，运行中任务优先、再用最近完成/失败任务补足，最多 5 条/1200 字符，放在衔接提示段内。**不再注入最近原始对话。** 完整检查项见 [常规检查](docs/ROUTINE_CHECKS.md)。
 
 ## 使用
 
@@ -185,7 +185,7 @@ omni-fish/
 
 - **semantic-v5 的换声音**：托管端点 `api.modelbest.cn` 按 `ref_audio_lang`（`zh` / `en`）选择模型内置音色；自定义参考音频 `voiceRef` 已按协议的 `audioRef` 形状发送，但实测该托管端点的 `session.created` **不回报 `resume.tts_prompt_audio_sha256`**（`/status.voiceCheck.reason = 'unreported'`），且 CPM-o-Desktop 文档称 semantic-v5 不上传本机参考音频；目前看托管端**不支持**自定义音色，`voiceRef` 只对私有化部署（或 v4/其他方言）可能有效，因此设置页把它收在「高级 · 私有化部署」折叠区默认隐藏。保持 `voiceRef` 为空即回到默认音色。
 - **用户语音转写依赖可选的 DSH 语音输入服务**：只有启用 voice-input bundle 并准备好 provider 后，麦克风语音才会按句转写并以 `role: user` 写入历史；否则只有文本输入、omni 发言转写、任务文本与 agent 结果。本地 SenseVoice 首次使用可能需要下载模型。
-- **历史注入上限**：最近未压缩对话仍最多 20 条 / 6000 字符；更旧的对话在 80% 上下文 compact 后会被清理，靠长期记忆 compact 保留（可检索度取决于压缩质量，不保证逐字细节）。
+- **历史注入**：新会话不注入原始对话，只注入 compact 与衔接提示；模型能保留多少全看 compact 质量，不保证逐字细节。短会话在结束后也会补写 compact。
 - **上下文用量**：消息详情卡片顶部显示 `上下文用量` 百分比与 token 数，标记 80% 自动整理线；优先显示模型 metrics 口径，无法取得时显示本地估算。
 - **长期记忆压缩**：只由 subagent 改写（需要主 agent 与 subagent 服务在线）；压缩失败/超时会保留旧 compact；`systemPrompt` 与 compact 不会互相覆盖。
 - **刷新后需要重新开始通话**：连接断开后新 session 会通过注入历史恢复上下文，但不会恢复之前的 WebSocket 连接。

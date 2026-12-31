@@ -265,10 +265,11 @@ const emitDelegate = async (client: any, toolCallId: string, message: string) =>
 };
 
 /** 重新装配插件并注入一份历史（用于模拟已有的用户 ASR transcript）。 */
-const restartWithHistory = (history: any) => {
+const restartWithHistory = (history: any, memory?: any) => {
   harness.disposeAll();
   (fsMock.readFileSync as any).mockImplementation((path: any) => {
     if (String(path).endsWith('.omni-history.json')) return JSON.stringify(history);
+    if (memory !== undefined && String(path).endsWith('.omni-memory.json')) return JSON.stringify(memory);
     return missingFile();
   });
   harness = createHarness();
@@ -276,6 +277,27 @@ const restartWithHistory = (history: any) => {
 };
 
 describe('host delegate_task 事件流', () => {
+  it('新会话只注入 system prompt、compact 和衔接提示，不再注入最近原始对话', async () => {
+    restartWithHistory(
+      {
+        version: 1,
+        savedAt: 1,
+        transcript: [{ role: 'user', text: '这段旧原话不应该注入', ts: 100 }],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      { compact: '这是长期 compact', compactedThrough: 100, updatedAt: 101 },
+    );
+    const client = await startSession();
+    const segments = (client.init?.system?.segments ?? []).map((segment: any) => String(segment.text ?? ''));
+    const joined = segments.join('\n');
+    expect(joined).toContain('这是长期 compact');
+    expect(joined).toContain('【衔接提示】');
+    expect(joined).not.toContain('这段旧原话不应该注入');
+    expect(joined).not.toContain('以下是本对话此前的记录');
+  });
+
   it('没有会话时，两条完全相同的 delegate_task 只投递一次，重复调用立即 ack', async () => {
     const agent = createAgent('fallback-agent');
     harness.agents.list.mockReturnValue([agent]);

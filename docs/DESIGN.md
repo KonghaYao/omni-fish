@@ -68,7 +68,7 @@
 - 文件：插件目录 `.omni-history.json`（`.gitignore` 忽略）；prefs 在 `.omni-prefs.json`。
 - 写：`push()` 与任务进度/结束时调用 `scheduleHistoryWrite()`（600ms debounce），写临时文件后 `rename` 原子替换（串行化）。`push()` 会把 3000ms 内的相邻 `assistant` 文本分片拼接为一条，并按 1500ms 窗口丢弃重复分片（`agent` / `task` / `assistant` / `tool`）；`user` 消息不做重复拦截。
 - 读：插件 `apply()` 时同步加载，裁剪到 400 条 transcript / 30 条 tasks；`taskSeq`、`mainTaskId` 恢复；加载时仍为 `running` 的任务标记为 `error`（「已中断（插件重载或 DSH 重启）」），`pending` 归零、不保留 activation/controller 引用。加载时同样合并相邻 `assistant` 分片（3000ms）并对上述角色做 1000ms 重复清理。
-- 注入：`transcriptForInit()` 取最近 20 条有效记录（总长 ≤ 6000 字符），role 映射为可读标签（`user=用户`、`assistant=omni`、`task=用户需求/委派任务`、`agent=后台结果`、`error=错误`；`tool` 没有中文标签，按原 role 名输出），追加为 `session.init.system.segments` 的第二个 text 段。
+- 注入：新会话**不再注入原始历史**；`session.init.system.segments` 只包含 system prompt（含设备标签）、compact、衔接提示（任务清单 + 继续提示）。`formatRecentTranscript()` 仅作为旧的最近历史格式化工具保留，不参与当前会话装配。
 - 记录来源：`spoken` 转写（assistant）、委派任务（task）、agent 结果（agent）、omni 工具调用（tool，`toolCallTranscriptText` 格式化为 `delegate_task：<message>` 之类的单行摘要）、错误（error）、文本输入（user）；启用 DSH `speechToText` 后，麦克风语音按句转写为 `user`（可选的 `src/lib/user-speech.ts`，没有 provider 时静默跳过、不缓存音频）。
 
 ## 声音设置
@@ -100,6 +100,6 @@
 ## 已知限制
 
 - semantic-v5 托管端点实测 `session.created` 不回报 `resume.tts_prompt_audio_sha256`（`voiceCheck.reason = unreported`），且文档称 v5 不上传本机参考音频；托管端很可能不支持自定义音色，默认/实际音色靠 `ref_audio_lang` 选 zh / en。`ttsPromptShape: 'raw'` 可切回旧形状排查；v4/自建部署可能才支持参考音频。
-- 启用 DSH `speechToText` 时，用户语音才以 user 文本进入历史；需先安装/启用 voice-input bundle 并准备 provider（本地 SenseVoice 首次使用可能需要下载模型）。历史注入有 20 条 / 6000 字符上限。
+- 启用 DSH `speechToText` 时，用户语音才以 user 文本进入历史；需先安装/启用 voice-input bundle 并准备 provider（本地 SenseVoice 首次使用可能需要下载模型）。新会话不注入原始历史，只注入 compact 与衔接提示。
 - 刷新/重启后不会恢复旧 WebSocket 连接，需重新开始通话；上下文靠注入恢复。
 - 依赖 DSH 0.2.2+；基于 0.2.2-rc.5 验证。CUA 还需全局 agent-desktop 与系统辅助功能/屏幕录制权限；本仓库只封装其 CLI，不提供权限授予。

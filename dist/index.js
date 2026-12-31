@@ -19,7 +19,7 @@ import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import { DEFAULT_TRIGGER_WORD, TRIGGER_WORD_FEATURE_ENABLED, buildTriggerWordPrompt, isValidTriggerWordInput, normalizeTriggerWord, } from './lib/trigger-word.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
-import { MEMORY_COMPACT_MAX_CHARS, MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildTaskListSegment, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, transcriptTs, } from './lib/memory.js';
+import { MEMORY_COMPACT_MAX_CHARS, MEMORY_HANDOFF_PROMPT, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, buildTaskListSegment, buildCompactionPrompt, buildMemorySegment, selectCompactionCandidates, transcriptTs, } from './lib/memory.js';
 import { AUDIO_TOKENS_PER_UNIT, CONTEXT_COMPACT_RATIO, DEFAULT_CONTEXT_TOKENS, VIDEO_EXTRA_TOKENS_PER_FRAME, contextPercent, estimateInitTokens, estimateTextTokens, reportedContextCapacity, reportedContextUsage, } from './lib/context-usage.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
@@ -47,7 +47,7 @@ const DEFAULT_SYSTEM_PROMPT = [
     '职责边界：需要后台执行时，把用户提出的完整需求整理成一条自包含的 delegate_task message 直接派发；不在前台拆解子任务，不设计实现方案，不预判、不思考具体做法；具体拆解、规划和执行由后台 agent 负责。除非用户明确要求拆分，否则一次需求只派发一个任务。长期记忆若包含与此冲突的旧派发/拆解规则，以当前职责边界为准。',
     '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、取消、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
     '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
-    '5) 上下文与记忆：宿主只注入了长期记忆和最近一段对话，历史可能不完整；记住其中提到的名字、偏好、暗号和要求，后续回答保持连贯，不要重复问已经说过的，不知道的旧事要如实说明。',
+    '5) 上下文与记忆：宿主只注入了压缩后的长期记忆和衔接提示，没有注入原始对话；记住其中提到的名字、偏好、暗号和要求，后续回答保持连贯，不要重复问已经说过的，不知道的旧事要如实说明。',
     '6) 视觉：摄像头开着时你能看到画面，可描述画面内容、回答关于画面里的问题。',
     '设备边界：麦克风、摄像头和屏幕可能来自用户手持的另一台设备（手机/平板/另一台电脑的浏览器），而你的后台 agent 与 CUA 运行在 host 机器上；两者可以不是同一台设备。摄像头画面不等于 host 桌面，用户可能拿着设备走动；不要假设用户就在 host 前。需要操作设备时先确认目标；CUA 只操作 host 本机桌面，不能直接操作用户手持设备。',
     '原则：外部工作必须用 delegate_task 分配，不要假装完成或只凭已有知识硬答；简单问题不要让后台代劳；不确定就说不确定。',
@@ -559,21 +559,6 @@ export function apply(ctx, config = {}) {
             throw new Error('无法生成浏览器访问地址');
         return url;
     };
-    const HISTORY_INJECT_MAX_ITEMS = MEMORY_INJECT_MAX_ITEMS;
-    const HISTORY_INJECT_MAX_CHARS = MEMORY_INJECT_MAX_CHARS;
-    const HISTORY_ROLE_LABELS = TRANSCRIPT_ROLE_LABELS;
-    /**
-     * 把已有对话历史转成可注入 session.init system.segments 的文本。
-     * 已有长期记忆时，只取 `ts > compactedThrough` 的未压缩对话，避免与长期记忆重复；
-     * 没有长期记忆时保持原来的「最近 N 条 / 字符上限」行为。
-     */
-    const transcriptForInit = () => formatRecentTranscript(state.transcript, {
-        compactedThrough: memory.compactedThrough,
-        useCutoff: memory.compact.trim() !== '',
-        maxItems: HISTORY_INJECT_MAX_ITEMS,
-        maxChars: HISTORY_INJECT_MAX_CHARS,
-        roleLabels: HISTORY_ROLE_LABELS,
-    });
     /** 将浏览器上报的用户端设备压缩成提示词段；不信任客户端文本。 */
     const buildClientDeviceSegment = (device) => {
         if (device === null || typeof device !== 'object')
@@ -588,18 +573,21 @@ export function apply(ctx, config = {}) {
     const buildInit = (opts) => {
         if (config.init !== undefined && config.init !== null && typeof config.init === 'object')
             return config.init;
-        const segments = [{ kind: 'text', text: effectiveSystemPrompt() }];
         const clientDeviceSegment = buildClientDeviceSegment(opts.clientDevice);
-        if (clientDeviceSegment !== '')
-            segments.push({ kind: 'text', text: clientDeviceSegment });
+        const systemText = [effectiveSystemPrompt(), clientDeviceSegment].filter((part) => part !== '').join('\n');
+        const segments = [{ kind: 'text', text: systemText }];
         const compactSegment = buildMemorySegment(memory.compact);
+        if (compactSegment !== '')
+            segments.push({ kind: 'text', text: compactSegment });
         const taskListSegment = buildTaskListSegment(state.tasks);
-        const memoryText = [compactSegment, taskListSegment].filter((part) => part !== '').join('\n\n');
-        if (memoryText !== '')
-            segments.push({ kind: 'text', text: memoryText });
-        const historyText = transcriptForInit();
-        if (historyText !== '')
-            segments.push({ kind: 'text', text: historyText });
+        const handoffParts = [];
+        if (taskListSegment !== '')
+            handoffParts.push(taskListSegment);
+        if (compactSegment !== '' || taskListSegment !== '')
+            handoffParts.push(MEMORY_HANDOFF_PROMPT);
+        if (handoffParts.length > 0)
+            segments.push({ kind: 'text', text: handoffParts.join('\n\n') });
+        // 不再注入最近原始对话：重连/新会话只靠 compact + 衔接提示。
         const init = {
             protocol_version: '5',
             input_mode: opts.video ? 'omni' : 'audio',
@@ -782,7 +770,7 @@ export function apply(ctx, config = {}) {
      * 成功后写 .omni-memory.json 并推进 compactedThrough；失败保留旧记忆、不抛错。
      * 用主 agent 的 subagent（label: omni-memory-compact）执行总结，60s 超时。
      */
-    const runMemoryCompaction = async ({ force = false, sessionId: sid, contextRotation = false } = {}) => {
+    const runMemoryCompaction = async ({ force = false, sessionId: sid, contextRotation = false, allPending = false, } = {}) => {
         const failContextRequest = () => {
             if (!contextRotation)
                 return;
@@ -802,7 +790,7 @@ export function apply(ctx, config = {}) {
         // 不再以消息条数决定何时触发。
         const selected = selectCompactionCandidates(state.transcript, {
             compactedThrough: memory.compactedThrough,
-            ...(contextRotation ? { keepRecent: 0, minBatch: 1 } : {}),
+            ...(contextRotation || allPending ? { keepRecent: 0, minBatch: 1 } : {}),
         });
         if (selected === null) {
             failContextRequest();
@@ -905,6 +893,12 @@ export function apply(ctx, config = {}) {
         }, 1500);
         if (typeof memoryCompactTimer.unref === 'function')
             memoryCompactTimer.unref();
+    };
+    /** 通话结束时也落一次 compact：新会话不再注入原始对话，短会话也要有记忆可用。 */
+    const scheduleSessionEndCompaction = (sid) => {
+        if (sid === '')
+            return;
+        scheduleMemoryCompaction({ force: true, sessionId: sid, allPending: true });
     };
     const resetContextTelemetry = (init) => {
         contextTelemetry.source = 'local';
@@ -1638,11 +1632,13 @@ export function apply(ctx, config = {}) {
             state.connected = false;
             state.status = 'idle';
             state.lastError = ev.message ?? ev.reason ?? '';
+            scheduleSessionEndCompaction(activeSessionId);
         }
         else if (ev.type === 'error') {
             state.connected = false;
             state.status = 'idle';
             state.lastError = ev.message ?? '';
+            scheduleSessionEndCompaction(activeSessionId);
         }
     };
     const start = async (opts) => {
@@ -2029,7 +2025,9 @@ export function apply(ctx, config = {}) {
         kind: 'exact',
         path: '/api/omni-fish/v4/stop',
         handler: async (_req, res) => {
+            const sid = activeSessionId;
             stop();
+            scheduleSessionEndCompaction(sid);
             sendJson(res, { ok: true });
         },
     });
@@ -2038,7 +2036,11 @@ export function apply(ctx, config = {}) {
         path: '/api/omni-fish/v4/compact',
         handler: async (req, res) => {
             const body = await readJson(req);
-            const result = await runMemoryCompaction({ force: body.force === true, sessionId: activeSessionId });
+            const result = await runMemoryCompaction({
+                force: body.force === true,
+                sessionId: activeSessionId,
+                allPending: true,
+            });
             sendJson(res, {
                 ...result,
                 compact: memory.compact,
