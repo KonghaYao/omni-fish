@@ -76,6 +76,7 @@ export class MiniCpmClient {
   protocols: string[];
   onEvent: (ev: any) => void;
   onSession: (ev: any) => void;
+  onOutbound: (frame: any) => void;
   WebSocketImpl: any;
   ws: any;
   created: boolean;
@@ -90,12 +91,13 @@ export class MiniCpmClient {
   acked: boolean;
   ackTimer: any;
 
-  constructor({ url, headers, protocols, onEvent, onSession, WebSocketImpl }: any = {}) {
+  constructor({ url, headers, protocols, onEvent, onSession, onOutbound, WebSocketImpl }: any = {}) {
     this.url = url;
     this.headers = headers ?? {};
     this.protocols = protocols ?? ['map.realtime'];
     this.onEvent = onEvent ?? (() => {});
     this.onSession = onSession ?? (() => {});
+    this.onOutbound = onOutbound ?? (() => {});
     this.WebSocketImpl = WebSocketImpl ?? null;
     this.ws = null;
     this.created = false;
@@ -184,7 +186,14 @@ export class MiniCpmClient {
   }
 
   send(obj) {
-    if (this.ws !== null && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj));
+    if (this.ws !== null && this.ws.readyState === 1) {
+      this.ws.send(JSON.stringify(obj));
+      try {
+        this.onOutbound(obj);
+      } catch {
+        /* 用量估算失败不影响音频/工具帧 */
+      }
+    }
   }
 
   /** input.append：PCM16 16kHz base64 音频块（可选 force_listen / video_frames 透传）。 */
@@ -237,6 +246,16 @@ export class MiniCpmClient {
       return;
     }
     if (frame === null || typeof frame !== 'object') return;
+    // metrics / context_usage 可能附着在任意下行帧上；单独透传，供宿主更新上下文占用。
+    if (frame.metrics !== undefined || frame.context_usage !== undefined) {
+      this.onEvent({
+        type: 'context.usage',
+        metrics: frame.metrics,
+        context_usage: frame.context_usage,
+        frameType: frame.type,
+        unit_index: frame.unit_index,
+      });
+    }
     switch (frame.type) {
       case 'session.created':
         this.created = true;

@@ -54,7 +54,19 @@ import {
   buildMemorySegment,
   formatRecentTranscript,
   selectCompactionCandidates,
+  transcriptTs,
 } from './lib/memory.js';
+import {
+  AUDIO_TOKENS_PER_UNIT,
+  CONTEXT_COMPACT_RATIO,
+  DEFAULT_CONTEXT_TOKENS,
+  VIDEO_EXTRA_TOKENS_PER_FRAME,
+  contextPercent,
+  estimateInitTokens,
+  estimateTextTokens,
+  reportedContextCapacity,
+  reportedContextUsage,
+} from './lib/context-usage.js';
 
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
 export const inject = ['webServer', 'webApp', 'connection', 'credentials', 'agents', 'tools'];
@@ -351,6 +363,18 @@ export function apply(ctx: any, config: any = {}) {
   let audioUnits = 0;
   let activeSessionId = '';
   let sessionGen = 0;
+  let lastStartOpts: any = null;
+  let contextCompactionRequested = false;
+  let contextCompactionRetryAt = 0;
+  let contextRotationInProgress = false;
+  const contextTelemetry = {
+    source: 'local' as 'local' | 'server',
+    localTokens: 0,
+    localAtReport: 0,
+    reportedTokens: 0,
+    capacityTokens: DEFAULT_CONTEXT_TOKENS,
+    updatedAt: 0,
+  };
 
   // ---- 未连接时的回复 MQ（.omni-outbox.json） ----
   // omni_reply 在 omni 未连接时把回复入队（去重 taskId+text），重连后按序以 standalone 发出。
@@ -486,7 +510,6 @@ export function apply(ctx: any, config: any = {}) {
         state.outboxBlocked = false;
         state.outboxLastError = '';
       }
-      if (flushed > 0) scheduleMemoryCompaction({ sessionId: activeSessionId });
       scheduleHistoryWrite();
       return { ok: true, flushed, pending: outbox.items.length };
     } finally {
@@ -813,21 +836,40 @@ export function apply(ctx: any, config: any = {}) {
    * 成功后写 .omni-memory.json 并推进 compactedThrough；失败保留旧记忆、不抛错。
    * 用主 agent 的 subagent（label: omni-memory-compact）执行总结，60s 超时。
    */
-  const runMemoryCompaction = async ({ force = false, sessionId: sid }: any = {}) => {
-    if (memoryCompacting) return { ok: true, compacted: false, reason: 'in-flight' };
+  const runMemoryCompaction = async ({ force = false, sessionId: sid, contextRotation = false }: any = {}) => {
+    const failContextRequest = () => {
+      if (!contextRotation) return;
+      contextCompactionRequested = false;
+      contextCompactionRetryAt = Date.now() + MEMORY_THROTTLE_MS;
+    };
+    if (memoryCompacting) {
+      failContextRequest();
+      return { ok: true, compacted: false, reason: 'in-flight' };
+    }
     const now = Date.now();
     if (!force && memoryLastAttemptAt > 0 && now - memoryLastAttemptAt < MEMORY_THROTTLE_MS) {
+      failContextRequest();
       return { ok: true, compacted: false, reason: 'throttled' };
     }
+    // 80% 上下文触发的 compact 会覆盖整段未压缩对话，随后替换整个上下文；
+    // 不再以消息条数决定何时触发。
     const selected = selectCompactionCandidates(state.transcript, {
       compactedThrough: memory.compactedThrough,
+      ...(contextRotation ? { keepRecent: 0, minBatch: 1 } : {}),
     });
-    if (selected === null) return { ok: true, compacted: false, reason: 'not-enough' };
+    if (selected === null) {
+      failContextRequest();
+      return { ok: true, compacted: false, reason: 'not-enough' };
+    }
 
     const mainAgent = bridge.pickMainAgent(typeof sid === 'string' && sid !== '' ? sid : activeSessionId);
-    if (!mainAgent) return { ok: true, compacted: false, reason: 'no-main-agent' };
+    if (!mainAgent) {
+      failContextRequest();
+      return { ok: true, compacted: false, reason: 'no-main-agent' };
+    }
     const subagents = getSubagents();
     if (!subagents || typeof subagents.startActivation !== 'function') {
+      failContextRequest();
       return { ok: true, compacted: false, reason: 'no-subagents' };
     }
 
@@ -873,9 +915,25 @@ export function apply(ctx: any, config: any = {}) {
       } catch {
         /* 忽略 */
       }
-      return { ok: true, compacted: true, compact: memory.compact, compactedThrough: memory.compactedThrough };
+      if (contextRotation) {
+        // 用 compact 替换旧消息：清掉 compaction 边界以前的数据，再开启带入 compact 的新会话。
+        const cutoff = selected.nextThrough;
+        state.transcript = state.transcript.filter((entry) => transcriptTs(entry) > cutoff);
+        scheduleHistoryWrite();
+        contextCompactionRequested = false;
+        contextCompactionRetryAt = 0;
+        await rotateContextSession();
+      }
+      return {
+        ok: true,
+        compacted: true,
+        compact: memory.compact,
+        compactedThrough: memory.compactedThrough,
+        contextRotated: contextRotation,
+      };
     } catch (error) {
       console.warn('omni-fish: 长期记忆压缩失败', error);
+      failContextRequest();
       return { ok: false, compacted: false, error: String(error?.message ?? error) };
     } finally {
       if (timer !== null) clearTimeout(timer);
@@ -892,6 +950,65 @@ export function apply(ctx: any, config: any = {}) {
       void runMemoryCompaction(opts);
     }, 1500);
     if (typeof memoryCompactTimer.unref === 'function') memoryCompactTimer.unref();
+  };
+
+  const resetContextTelemetry = (init: any) => {
+    contextTelemetry.source = 'local';
+    contextTelemetry.localTokens = estimateInitTokens(init);
+    contextTelemetry.localAtReport = 0;
+    contextTelemetry.reportedTokens = 0;
+    contextTelemetry.updatedAt = Date.now();
+    contextCompactionRequested = false;
+  };
+
+  const contextReport = () => {
+    const used =
+      contextTelemetry.source === 'server'
+        ? contextTelemetry.reportedTokens + Math.max(0, contextTelemetry.localTokens - contextTelemetry.localAtReport)
+        : contextTelemetry.localTokens;
+    const capacity = contextTelemetry.capacityTokens || DEFAULT_CONTEXT_TOKENS;
+    return {
+      usedTokens: Math.max(0, Math.round(used)),
+      capacityTokens: capacity,
+      percent: contextPercent(used, capacity),
+      source: contextTelemetry.source,
+      triggerRatio: CONTEXT_COMPACT_RATIO,
+      updatedAt: contextTelemetry.updatedAt,
+      compacting: memoryCompacting,
+      rotating: contextRotationInProgress,
+    };
+  };
+
+  /** 上下文达到 80% 时启动一次后台 compact；条目数不再作为触发条件。 */
+  const maybeTriggerContextCompaction = () => {
+    if (client === null || state.connected !== true) return;
+    if (contextRotationInProgress || memoryCompacting || contextCompactionRequested) return;
+    if (Date.now() < contextCompactionRetryAt) return;
+    const report = contextReport();
+    if (report.percent < CONTEXT_COMPACT_RATIO * 100) return;
+    contextCompactionRequested = true;
+    scheduleMemoryCompaction({ sessionId: activeSessionId, force: true, contextRotation: true });
+  };
+
+  const addContextLocal = (tokens: number) => {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+    contextTelemetry.localTokens += tokens;
+    contextTelemetry.updatedAt = Date.now();
+    maybeTriggerContextCompaction();
+  };
+
+  /** 接收服务端 metrics/context_usage；服务器回报优先，本地值只补它之后的增长。 */
+  const applyContextMetrics = (frame: any) => {
+    const used = reportedContextUsage(frame);
+    const capacity = reportedContextCapacity(frame);
+    if (capacity !== undefined) contextTelemetry.capacityTokens = capacity;
+    if (used !== undefined && used > 0) {
+      contextTelemetry.source = 'server';
+      contextTelemetry.reportedTokens = used;
+      contextTelemetry.localAtReport = contextTelemetry.localTokens;
+    }
+    contextTelemetry.updatedAt = Date.now();
+    maybeTriggerContextCompaction();
   };
 
   const newTaskEntry = (kind, message) => {
@@ -1026,7 +1143,6 @@ export function apply(ctx: any, config: any = {}) {
 
     push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
     scheduleHistoryWrite();
-    scheduleMemoryCompaction({ sessionId: activeSessionId });
     return true;
   };
 
@@ -1183,7 +1299,6 @@ export function apply(ctx: any, config: any = {}) {
       dropQueuedReply(entry.id, text);
       push({ role: 'agent', text, ts: Date.now(), taskId: entry.id });
       scheduleHistoryWrite();
-      scheduleMemoryCompaction({ sessionId: activeSessionId });
       return { ok: true, task_id: entry.id, delivered: true, via: 'tool_result', tool_calls: callIds.length };
     }
 
@@ -1431,18 +1546,26 @@ export function apply(ctx: any, config: any = {}) {
       client?.sendToolResult(ev.toolCallId, (resultText || '(无返回文本)') + suffix);
       push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now(), taskId: entry?.id });
     }
-    scheduleMemoryCompaction({ sessionId: activeSessionId });
   };
 
   const onEvent = async (ev) => {
+    if (ev.type === 'context.usage') {
+      applyContextMetrics(ev);
+      return;
+    }
     if (ev.type === 'tool_call') {
+      addContextLocal(estimateTextTokens(ev.name) + estimateTextTokens(ev.arguments));
       push({ role: 'tool', text: toolCallTranscriptText(ev.name, ev.arguments), ts: Date.now(), toolName: ev.name });
     }
+    if (ev.type === 'think') addContextLocal(estimateTextTokens(ev.text));
     if (ev.type === 'tool_call' && ev.name === 'delegate_task') {
       // 不在这里 await：omni 可能在前一个任务未结束时继续增量追加需求或开独立任务。
       void handleDelegateTask(ev);
     } else if (ev.type === 'spoken') {
-      if (ev.text) push({ role: 'assistant', text: ev.text, ts: Date.now() });
+      if (ev.text) {
+        addContextLocal(estimateTextTokens(ev.text));
+        push({ role: 'assistant', text: ev.text, ts: Date.now() });
+      }
       if (typeof ev.audio === 'string' && ev.audio !== '') {
         let audioBuffer: any = null;
         try {
@@ -1451,6 +1574,8 @@ export function apply(ctx: any, config: any = {}) {
           /* 忽略 */
         }
         if (audioBuffer !== null) {
+          // 输出音频也占用模型上下文；按 24kHz PCM16 的秒数保守估算。
+          addContextLocal(Math.ceil((audioBuffer.length / (24000 * 2)) * 20));
           for (const sock of audioClients) {
             if (sock.readyState === 1) {
               try {
@@ -1472,6 +1597,7 @@ export function apply(ctx: any, config: any = {}) {
       sessionGen += 1;
       state.outboxBlocked = false;
       state.outboxLastError = '';
+      applyContextMetrics(ev.frame);
       // 音色回执：session.created 的 resume.tts_prompt_audio_sha256 对发出去的参考音频 sha256。
       // 与 CPM-o-Desktop 的 checkVoiceEcho 同口径：ok / replaced / unreported。
       if (voiceExpectedSha !== '') {
@@ -1502,16 +1628,30 @@ export function apply(ctx: any, config: any = {}) {
       state.connected = false;
       state.status = 'idle';
       state.lastError = ev.message ?? ev.reason ?? '';
-      scheduleMemoryCompaction({ sessionId: activeSessionId });
     } else if (ev.type === 'error') {
       state.connected = false;
       state.status = 'idle';
       state.lastError = ev.message ?? '';
-      scheduleMemoryCompaction({ sessionId: activeSessionId });
     }
   };
 
   const start = async (opts) => {
+    if (!contextRotationInProgress) {
+      if (memoryCompactTimer !== null) {
+        clearTimeout(memoryCompactTimer);
+        memoryCompactTimer = null;
+      }
+      if (contextCompactionRequested) {
+        try {
+          memoryCompactionController?.abort();
+        } catch {
+          /* 忽略 */
+        }
+        contextCompactionRequested = false;
+      }
+    }
+    lastStartOpts = { ...opts };
+    contextCompactionRetryAt = 0;
     const url = buildUrl(opts);
     if (url === '') throw new Error('未配置 MiniCPM-o endpoint');
     const key = await resolveApiKey();
@@ -1519,7 +1659,17 @@ export function apply(ctx: any, config: any = {}) {
     const voiceInfo = readVoiceRefInfo(typeof opts.voiceRef === 'string' ? opts.voiceRef : prefs.voiceRef);
     const ttsPromptAudio = voiceInfo === null ? '' : voiceInfo.base64;
     voiceExpectedSha = voiceInfo === null ? '' : voiceInfo.sha256;
-    if (client !== null) client.close();
+    if (client !== null) {
+      // 旧连接的延迟 close/error 事件不能把新会话状态改回 idle。
+      try {
+        client.onEvent = () => {};
+        client.onSession = () => {};
+        client.onOutbound = () => {};
+      } catch {
+        /* 忽略 */
+      }
+      client.close();
+    }
     state.lastError = null;
     state.voiceCheck = null;
     state.connected = false;
@@ -1543,9 +1693,43 @@ export function apply(ctx: any, config: any = {}) {
       protocols: ['map.realtime'],
       onEvent,
       onSession,
+      onOutbound: (frame) => {
+        const input = frame && frame.input !== null && typeof frame.input === 'object' ? frame.input : {};
+        if (frame.type === 'input.append') {
+          const hasAudio = typeof input.audio_base64 === 'string' && input.audio_base64 !== '';
+          const frames = Array.isArray(input.video_frames) ? input.video_frames.length : 0;
+          addContextLocal((hasAudio ? AUDIO_TOKENS_PER_UNIT : 8) + frames * VIDEO_EXTRA_TOKENS_PER_FRAME);
+        } else if (frame.type === 'input.tool_result') {
+          addContextLocal(estimateTextTokens(input.content));
+        } else if (frame.type === 'input.standalone_event') {
+          addContextLocal(estimateTextTokens(input.content));
+        } else if (frame.type === 'input.tool_definition') {
+          addContextLocal(estimateTextTokens(JSON.stringify(input.tool ?? input)));
+        }
+      },
     });
-    await client.connect(buildInit({ ...opts, ttsPromptAudio }));
+    const init = buildInit({ ...opts, ttsPromptAudio });
+    resetContextTelemetry(init);
+    await client.connect(init);
     if (state.connected) scheduleOutboxFlush();
+  };
+
+  /** compact 完成后：用同一组启动参数建立新会话；旧上下文及旧 tool call 即被丢弃。 */
+  const rotateContextSession = async () => {
+    if (contextRotationInProgress) return;
+    if (client === null || state.connected !== true) return;
+    contextRotationInProgress = true;
+    try {
+      const base = lastStartOpts !== null && typeof lastStartOpts === 'object' ? lastStartOpts : {};
+      await start({ ...base, sessionId: activeSessionId, video: activeVideo });
+    } catch (error) {
+      state.connected = false;
+      state.status = 'idle';
+      state.lastError = String(error?.message ?? error);
+      console.warn('omni-fish: 上下文替换后重连失败', error);
+    } finally {
+      contextRotationInProgress = false;
+    }
   };
 
   const stop = () => {
@@ -1557,6 +1741,23 @@ export function apply(ctx: any, config: any = {}) {
     currentVideoFrame = null;
     activeSessionId = '';
     userSpeech.reset();
+    if (memoryCompactTimer !== null) {
+      clearTimeout(memoryCompactTimer);
+      memoryCompactTimer = null;
+    }
+    if (contextCompactionRequested) {
+      try {
+        memoryCompactionController?.abort();
+      } catch {
+        /* 忽略 */
+      }
+    }
+    contextTelemetry.source = 'local';
+    contextTelemetry.localTokens = 0;
+    contextTelemetry.localAtReport = 0;
+    contextTelemetry.reportedTokens = 0;
+    contextTelemetry.updatedAt = Date.now();
+    contextCompactionRequested = false;
   };
 
   const mergePrefs = (body) => {
@@ -1735,6 +1936,7 @@ export function apply(ctx: any, config: any = {}) {
             chars: item.text.length,
           })),
         },
+        context: contextReport(),
         memory: {
           compacted: memory.compact.trim() !== '',
           compactChars: memory.compact.length,
@@ -1797,9 +1999,7 @@ export function apply(ctx: any, config: any = {}) {
     kind: 'exact',
     path: '/api/omni-fish/v4/stop',
     handler: async (_req, res) => {
-      const sid = activeSessionId;
       stop();
-      scheduleMemoryCompaction({ sessionId: sid });
       sendJson(res, { ok: true });
     },
   });

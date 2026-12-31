@@ -494,6 +494,27 @@ window.__ModuleLoader__.load({
   text-align: center; max-width: 88%; margin: 0 auto;
 }
 
+/* ---------- 上下文用量 ---------- */
+.ofish-context {
+  flex-shrink: 0; margin: 8px 12px 0; padding: 9px 12px 8px; border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-context-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ofish-context-title { font-size: 11px; font-weight: 700; color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-context-percent { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-context-bar {
+  position: relative; height: 6px; margin: 6px 0 5px; border-radius: 999px;
+  background: rgba(107,114,128,.18); overflow: hidden;
+}
+.ofish-context-fill { height: 100%; border-radius: 999px; background: var(--ofish-accent,#2563eb); transition: width .25s ease; }
+.ofish-context-tick { position: absolute; top: 0; bottom: 0; left: 80%; width: 1px; background: rgba(31,35,41,.32); }
+.ofish-context.is-high .ofish-context-fill { background: #d97706; }
+.ofish-context.is-critical .ofish-context-fill { background: #dc2626; }
+.ofish-context.is-high .ofish-context-percent { color: #b45309; }
+.ofish-context.is-critical .ofish-context-percent { color: #b91c1c; }
+.ofish-context-meta { font-size: 10px; line-height: 1.35; color: var(--dsw-alias-label-secondary,#6b7280); font-variant-numeric: tabular-nums; }
+
 /* ---------- 任务列表 ---------- */
 .ofish-tasks {
   flex-shrink: 0; max-height: min(32vh, 280px); overflow-y: auto;
@@ -2298,6 +2319,7 @@ void main() {
         endpoint: false,
         transcript: [],
         tasks: [],
+        context: null,
         lastError: null,
       });
       const [statusLoaded, setStatusLoaded] = useState(false);
@@ -3638,6 +3660,55 @@ void main() {
           ),
         );
       };
+      const contextInfo =
+        status.context !== null && status.context !== undefined && typeof status.context === 'object'
+          ? status.context
+          : null;
+      const contextPercentRaw =
+        contextInfo && Number.isFinite(Number(contextInfo.percent)) ? Number(contextInfo.percent) : 0;
+      const contextPercent = Math.max(0, Math.min(100, contextPercentRaw));
+      const contextPercentLabel = (Math.floor(contextPercent * 10) / 10).toFixed(1);
+      const contextUsed =
+        contextInfo && Number.isFinite(Number(contextInfo.usedTokens)) ? Number(contextInfo.usedTokens) : 0;
+      const contextCapacity =
+        contextInfo && Number.isFinite(Number(contextInfo.capacityTokens)) ? Number(contextInfo.capacityTokens) : 0;
+      const formatContextTokens = (value) =>
+        value >= 1000 ? Math.round(value / 100) / 10 + 'k' : String(Math.max(0, Math.round(value)));
+      const contextSourceLabel = contextInfo && contextInfo.source === 'server' ? '模型 metrics' : '本地估算';
+      const contextBusy = contextInfo && (contextInfo.compacting === true || contextInfo.rotating === true);
+      const contextMeter = h(
+        'div',
+        {
+          className: 'ofish-context' + (contextPercent >= 92 ? ' is-critical' : contextPercent >= 80 ? ' is-high' : ''),
+          title: contextInfo
+            ? `上下文 ${contextPercentLabel}% · ${formatContextTokens(contextUsed)} / ${formatContextTokens(contextCapacity)} token（${contextSourceLabel}）`
+            : '等待模型上报上下文用量',
+        },
+        h(
+          'div',
+          { className: 'ofish-context-head' },
+          h('span', { className: 'ofish-context-title' }, '上下文用量'),
+          h('span', { className: 'ofish-context-percent' }, contextInfo ? contextPercentLabel + '%' : '—'),
+        ),
+        h(
+          'div',
+          { className: 'ofish-context-bar' },
+          h('div', { className: 'ofish-context-fill', style: { width: contextPercent + '%' } }),
+          h('span', { className: 'ofish-context-tick', title: '80% 自动整理' }),
+        ),
+        h(
+          'div',
+          { className: 'ofish-context-meta' },
+          contextInfo
+            ? formatContextTokens(contextUsed) +
+                ' / ' +
+                formatContextTokens(contextCapacity) +
+                ' token · ' +
+                contextSourceLabel +
+                (contextBusy ? ' · 正在整理上下文…' : '')
+            : '等待模型上报上下文用量',
+        ),
+      );
       const taskList =
         tasks.length > 0
           ? h(
@@ -4302,6 +4373,7 @@ void main() {
       const messagesPane = h(
         'div',
         { className: 'ofish-chat' },
+        contextMeter,
         taskList,
         rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages,
       );

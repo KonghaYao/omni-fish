@@ -17,7 +17,8 @@
 
 - 上下文段顺序：系统提示词 → 用户端设备标签 → 长期记忆（compact + 宿主生成的 delegate_task 任务清单）→ 最近未压缩对话。
 - 预算：最近对话最多 20 条 / 6000 字；compact 目标 600–1200 字、上限 2000 字；任务清单最多 5 条 / 1200 字；用户端设备标签只有一行（约 33–37 个字符）。
-- 压缩触发条件：未压缩条目超过最近保留的 16 条，且至少能凑出 8 条候选（通常即待压缩条目 ≥ 24 条）；同毫秒边界的条目会整组纳入。
-- 调度时机：任务结果/工具结果回到 omni、outbox 回填、连接关闭或错误、结束通话，以及手动触发 `/api/omni-fish/v4/compact` 时调度；不是每写一条对话就调度。调度延迟 1.5 秒，节流 60 秒，单次最多 180 秒。
-- 检查 `/api/omni-fish/v4/status`：看 transcript 角色数量、tasks 状态、memory.compactChars/compactedThrough/compactions；确认待压缩条目数、是否已到 24 条、以及最近一次压缩失败是否保留旧 compact。
+- 压缩触发条件：实时上下文用量达到 80%；优先取服务端 metrics 的 `kv_cache_length`/`context_tokens`，缺失时用本地 token 估算。不再以消息条数/最近 16 条/至少 8 条作为阈值。
+- 调度时机：实时指标更新时触发；在后台启动 subagent compact。成功后清掉 compact 边界之前的 transcript，并用 compact 重建 MiniCPM 会话；相当于丢弃旧上下文。
+- 检查 `/api/omni-fish/v4/status`：看 `context.percent/source/usedTokens/capacityTokens`、`memory.compactChars/compactedThrough/compactions`、transcript 和 tasks；确认 80% 自动整理线、百分比来源和压缩失败时旧记忆是否保留。
+- 消息详情卡片顶部必须显示上下文百分比和 80% 标记线。
 - 压缩失败/空结果/超过 2000 字时不覆盖旧 compact，也不推进游标。
