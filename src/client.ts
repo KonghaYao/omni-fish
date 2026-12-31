@@ -28,11 +28,69 @@ window.__ModuleLoader__.load({
     const SIDEBAR_TAB_KIND = 'omni-fish';
     const SIDEBAR_MODE_LABEL = '切换到侧边栏模式';
     const FLOATING_MODE_LABEL = '切换到浮动模式';
+    // 侧边栏模式内部的页面 tab：一次只挂载一个页面，避免把卡片继续堆在下方。
+    const SIDEBAR_TAB_PANEL_ID = 'ofish-sidebar-panel';
+    const SIDEBAR_TABS = [
+      { id: 'chat', label: '对话' },
+      { id: 'messages', label: '消息' },
+      { id: 'logs', label: '详情日志' },
+      { id: 'settings', label: '设置' },
+    ];
+    const DEFAULT_SIDEBAR_TAB = 'chat';
+    const nextSidebarTabIndex = (index, key, count) => {
+      if (!Number.isFinite(count) || count <= 0) return -1;
+      if (key === 'ArrowRight') return (index + 1) % count;
+      if (key === 'ArrowLeft') return (index - 1 + count) % count;
+      if (key === 'Home') return 0;
+      if (key === 'End') return count - 1;
+      return -1;
+    };
     const FLOAT_NARROW_QUERY = '(max-width: 1180px)';
     // overlay frame（而非整个视口）窄于该宽度时也把卡片收进窗口流，避免卡片被 frame 左缘裁掉。
     const FLOAT_NARROW_WIDTH = 1180;
     const FLOAT_EDGE_MARGIN = 8;
     const FLOAT_CARD_GAP = 14;
+    // 「详情日志」面板：独立卡片，不阻塞 status 轮询；仅面板打开时才拉取/轮询。
+    const DETAIL_LOG_KINDS = [
+      { value: 'all', label: '全部类型' },
+      { value: 'compile', label: '编译 compile' },
+      { value: 'compact', label: '整理 compact' },
+      { value: 'message-write', label: '消息写入 message-write' },
+      { value: 'task', label: '任务 task' },
+      { value: 'memory-write', label: '记忆写入 memory-write' },
+      { value: 'history-write', label: '历史写入 history-write' },
+      { value: 'session', label: '会话 session' },
+    ];
+    const DETAIL_LOG_KIND_LABELS = {
+      compile: '编译',
+      compact: '整理',
+      'message-write': '消息写入',
+      task: '任务',
+      'memory-write': '记忆写入',
+      'history-write': '历史写入',
+      session: '会话',
+      other: '其他',
+    };
+    const DETAIL_LOG_POLL_MS = 2000;
+    const formatDetailLogTime = (ts) => {
+      const date = new Date(Number(ts));
+      if (Number.isNaN(date.getTime())) return '-';
+      const pad = (value, width = 2) => String(value).padStart(width, '0');
+      return (
+        pad(date.getMonth() + 1) +
+        '/' +
+        pad(date.getDate()) +
+        ' ' +
+        pad(date.getHours()) +
+        ':' +
+        pad(date.getMinutes()) +
+        ':' +
+        pad(date.getSeconds()) +
+        '.' +
+        pad(date.getMilliseconds(), 3)
+      );
+    };
+    const detailLogKindLabel = (kind) => DETAIL_LOG_KIND_LABELS[kind] || String(kind || 'other');
 
     // ---- 模式（默认浮动；localStorage 持久化；两个 slot 共享同一份状态） ----
     const readOmniFishMode = () => {
@@ -1200,11 +1258,80 @@ window.__ModuleLoader__.load({
 .ofish-float-card-body > .ofish-settings { flex: 1; min-height: 0; overflow-y: auto; }
 .ofish-float-card-body .ofish-list { flex: 1; min-height: 0; }
 
+/* 详情日志：独立卡片内的可过滤时间线，完整 detail 点击展开 */
+.ofish-float-card-body > .ofish-logs { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ofish-logs { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.ofish-log-meta {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  font-size: 10.5px; line-height: 1.45; color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-log-count { font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary,#8b93a1); }
+.ofish-log-toolbar {
+  flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 7px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+}
+.ofish-log-filter {
+  max-width: 100%; min-width: 0; height: 24px; padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2)); border-radius: 7px;
+  background: var(--dsw-alias-bg-base,#fff); color: var(--dsw-alias-label-primary,#1f2329); font-size: 11px;
+}
+.ofish-log-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dsw-alias-label-secondary,#6b7280); cursor: pointer; }
+.ofish-log-toggle input { accent-color: #2563eb; }
+.ofish-log-btn {
+  height: 24px; padding: 0 8px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  background: var(--dsw-alias-bg-layer-1,#fff); color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11px; white-space: nowrap;
+}
+.ofish-log-btn:hover { color: #2563eb; border-color: rgba(37,99,235,.35); background: rgba(37,99,235,.06); }
+.ofish-log-error { flex-shrink: 0; padding: 6px 10px; font-size: 11px; color: #b42318; background: rgba(180,35,24,.06); }
+.ofish-log-state {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 18px 14px; text-align: center; font-size: 11.5px; line-height: 1.5;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-log-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 10px; }
+.ofish-log-item { border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.08)); }
+.ofish-log-item:last-child { border-bottom: none; }
+.ofish-log-row {
+  width: 100%; display: block; text-align: left; padding: 7px 4px;
+  border: none; background: transparent; color: inherit; cursor: pointer; border-radius: 8px;
+}
+.ofish-log-row:hover { background: var(--dsw-alias-bg-layer-2,#f5f6fa); }
+.ofish-log-row-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ofish-log-time { font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dsw-alias-label-tertiary,#8b93a1); }
+.ofish-log-kind {
+  flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; line-height: 1.5; font-weight: 600;
+  color: #1d4ed8; background: rgba(37,99,235,.1);
+}
+.ofish-log-ref {
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10px; color: var(--dsw-alias-label-tertiary,#8b93a1);
+}
+.ofish-log-title { margin-top: 2px; font-size: 12px; line-height: 1.45; font-weight: 600; color: var(--dsw-alias-label-primary,#1f2329); }
+.ofish-log-summary {
+  margin-top: 1px; font-size: 10.5px; line-height: 1.45; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ofish-log-detail-wrap { padding: 2px 4px 10px; }
+.ofish-log-detail {
+  margin: 0; padding: 8px; max-height: 300px; overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.1)); border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2,#f7f8fa);
+  color: var(--dsw-alias-label-primary,#1f2329);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+}
+
 /* 窄屏：卡片进入窗口流内，一次只保留一张；宽屏卡片仍在左侧浮层 */
 .ofish-floating.is-narrow .ofish-window { overflow-y: auto; }
 .ofish-floating.is-default-position .ofish-float-cards { top: 0; bottom: auto; align-items: flex-start; }
 .ofish-floating.is-cards-right .ofish-float-cards { right: auto; left: calc(100% + 14px); }
-.ofish-floating.is-cards-stacked .ofish-float-cards { flex-direction: column; align-items: flex-start; }
+.ofish-floating.is-cards-stacked .ofish-float-cards {
+  flex-direction: column; align-items: flex-start;
+  max-height: calc(var(--ofish-frame-h, 100vh) - 16px); overflow-y: auto; pointer-events: auto;
+}
 .ofish-floating.is-cards-stacked .ofish-float-card {
   max-height: min(38vh, 480px, calc(var(--ofish-frame-h, 100vh) - 80px));
 }
@@ -1250,23 +1377,49 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary,#1f2329);
 }
 .ofish-sidebar-app .ofish-sidebar-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.ofish-sidebar-app .ofish-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .ofish-sidebar-app .ofish-header { padding: 12px 16px 10px; }
 .ofish-sidebar-app .ofish-sidebar-header { cursor: default; }
+.ofish-sidebar-app .ofish-sidebar-tabs {
+  flex-shrink: 0; display: flex; align-items: center; gap: 4px;
+  padding: 0 12px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.ofish-sidebar-app .ofish-sidebar-tab {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid transparent; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary,#6b7280);
+  font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.ofish-sidebar-app .ofish-sidebar-tab:hover {
+  color: var(--dsw-alias-label-primary,#1f2329); background: var(--dsw-alias-bg-layer-2,#f5f6fa);
+}
+.ofish-sidebar-app .ofish-sidebar-tab.is-active {
+  color: var(--ofish-accent,#2563eb);
+  border-color: rgba(37,99,235,.22);
+  background: rgba(37,99,235,.08);
+}
+.ofish-sidebar-app .ofish-sidebar-tab:focus-visible {
+  outline: 2px solid var(--ofish-accent,#2563eb); outline-offset: 2px;
+}
+.ofish-sidebar-app .ofish-sidebar-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ofish-sidebar-app .ofish-sidebar-page {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+.ofish-sidebar-app .ofish-sidebar-page-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+}
 .ofish-sidebar-app .ofish-chat { flex: 0 0 auto; }
+.ofish-sidebar-app .ofish-sidebar-page > .ofish-chat { flex: 1 1 auto; min-height: 0; }
+.ofish-sidebar-app .ofish-sidebar-page > .ofish-settings { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.ofish-sidebar-app .ofish-sidebar-page > .ofish-logs { flex: 1 1 auto; min-height: 0; }
 .ofish-sidebar-app .ofish-context { margin: 8px 16px 0; }
 .ofish-sidebar-app .ofish-user-line.is-sidebar { position: static; max-width: none; margin: 10px 16px 0; white-space: normal; }
 .ofish-sidebar-app .ofish-user-line.is-sidebar .ofish-user-line-text { white-space: normal; }
 .ofish-sidebar-app .ofish-cam-preview.is-sidebar { position: static; width: 132px; margin: 10px 16px; }
-.ofish-sidebar-app .ofish-float-cards {
-  position: static; right: auto; bottom: auto;
-  display: flex; flex-direction: column; align-items: stretch; gap: 10px;
-  padding: 10px 16px 12px; pointer-events: auto;
-}
-.ofish-sidebar-app .ofish-float-card {
-  width: 100%; max-width: none; max-height: min(70vh, 680px);
-  box-shadow: none; border-radius: 14px;
-}
+.ofish-sidebar-app .ofish-status .ofish-task-count-badge { margin-left: 2px; }
 .ofish-sidebar-app .ofish-bottom { padding-bottom: 8px; }
 .ofish-task-count-badge {
   flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
@@ -1390,6 +1543,7 @@ window.__ModuleLoader__.load({
           h('circle', { cx: 16, cy: 11.5, r: 1, fill: 'currentColor', stroke: 'none' }),
         ),
       );
+    const iconLogs = (size) => svg(size || 15, h(React.Fragment, null, h('path', { d: 'M4 6h16M4 12h16M4 18h10' })));
     const iconAlert = (size) =>
       svg(
         size || 14,
@@ -2511,6 +2665,216 @@ void main() {
       return left.id === right.id && left.title === right.title && left.phase === right.phase;
     }
 
+    // 详情日志独立面板：打开时挂载（拉取/轮询），关闭即卸载并停止所有请求。
+    function DetailLogsPane() {
+      const [entries, setEntries] = useState([]);
+      const [filter, setFilter] = useState('all');
+      const [auto, setAuto] = useState(true);
+      const [expandedId, setExpandedId] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState(null);
+      const [reloadSeq, setReloadSeq] = useState(0);
+      const cursorRef = useRef('');
+      const lastIdRef = useRef('');
+      const busyRef = useRef(false);
+
+      useEffect(() => {
+        let alive = true;
+        busyRef.current = true;
+        setLoading(true);
+        const load = async () => {
+          try {
+            const response = await fetch('/api/omni-fish/v4/logs?limit=300');
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const page = await response.json();
+            if (!alive) return;
+            const incoming = Array.isArray(page?.logs) ? page.logs : [];
+            setEntries(incoming);
+            cursorRef.current = typeof page?.nextSince === 'string' ? page.nextSince : '';
+            if (incoming.length > 0) lastIdRef.current = incoming[incoming.length - 1].id;
+            setError(null);
+          } catch (err) {
+            if (alive) setError(String((err && err.message) || err || '加载详情日志失败'));
+          } finally {
+            busyRef.current = false;
+            if (alive) setLoading(false);
+          }
+        };
+        void load();
+        return () => {
+          alive = false;
+        };
+      }, [reloadSeq]);
+
+      useEffect(() => {
+        if (!auto) return undefined;
+        let alive = true;
+        const tick = async () => {
+          if (busyRef.current) return;
+          busyRef.current = true;
+          try {
+            const params = new URLSearchParams({ limit: '500' });
+            if (cursorRef.current !== '') params.set('since', cursorRef.current);
+            const response = await fetch('/api/omni-fish/v4/logs?' + params.toString());
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const page = await response.json();
+            if (!alive) return;
+            const incoming = Array.isArray(page?.logs) ? page.logs : [];
+            if (incoming.length > 0) {
+              setEntries((prev) => {
+                const seen = new Set(prev.map((entry) => entry.id));
+                const appended = incoming.filter((entry) => entry && !seen.has(entry.id));
+                return appended.length > 0 ? [...prev, ...appended] : prev;
+              });
+              lastIdRef.current = incoming[incoming.length - 1].id;
+            }
+            if (typeof page?.nextSince === 'string' && page.nextSince !== '') cursorRef.current = page.nextSince;
+            setError(null);
+          } catch (err) {
+            if (alive) setError(String((err && err.message) || err || '更新详情日志失败'));
+          } finally {
+            busyRef.current = false;
+          }
+        };
+        // 首次由上面的 effect 拉取；这里只做定时增量，关闭面板/自动更新会清掉 interval。
+        const timer = setInterval(() => {
+          if (alive) void tick();
+        }, DETAIL_LOG_POLL_MS);
+        return () => {
+          alive = false;
+          clearInterval(timer);
+        };
+      }, [auto, reloadSeq]);
+
+      const visible = entries.filter((entry) => filter === 'all' || entry.kind === filter);
+      const ordered = visible.slice().reverse();
+      const reload = () => {
+        cursorRef.current = '';
+        setExpandedId(null);
+        setReloadSeq((value) => value + 1);
+      };
+      const clearLocal = () => {
+        // 仅清空本地显示，不动宿主日志；游标停在当前最新 id，后续只追加新日志。
+        if (lastIdRef.current !== '') cursorRef.current = lastIdRef.current;
+        setEntries([]);
+        setExpandedId(null);
+        setError(null);
+      };
+
+      const toolbar = h(
+        'div',
+        { className: 'ofish-log-toolbar' },
+        h(
+          'select',
+          {
+            className: 'ofish-log-filter',
+            'aria-label': '按类型过滤详情日志',
+            value: filter,
+            onChange: (event) => setFilter(event.target.value),
+          },
+          DETAIL_LOG_KINDS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+        ),
+        h(
+          'label',
+          { className: 'ofish-log-toggle', title: '每 2 秒增量拉取新日志（仅在面板打开时）' },
+          h('input', {
+            type: 'checkbox',
+            checked: auto,
+            onChange: (event) => setAuto(event.target.checked),
+          }),
+          '自动更新',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'ofish-log-btn',
+            title: '重新从宿主拉取最近日志',
+            onClick: reload,
+          },
+          '重新加载',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'ofish-log-btn',
+            title: '只清空面板里的本地显示，不删除宿主日志',
+            onClick: clearLocal,
+          },
+          '清空本地',
+        ),
+      );
+
+      const rows = ordered.map((entry) => {
+        const open = expandedId === entry.id;
+        const detail = String(entry.detail ?? '');
+        const summary = detail.replace(/\s+/g, ' ').trim();
+        return h(
+          'div',
+          { className: 'ofish-log-item' + (open ? ' is-open' : ''), key: entry.id },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'ofish-log-row',
+              'aria-expanded': open,
+              'aria-controls': 'ofish-log-detail-' + entry.id,
+              title: '点击展开完整详情',
+              onClick: () => setExpandedId(open ? null : entry.id),
+            },
+            h(
+              'div',
+              { className: 'ofish-log-row-top' },
+              h('span', { className: 'ofish-log-time' }, formatDetailLogTime(entry.ts)),
+              h('span', { className: 'ofish-log-kind' }, detailLogKindLabel(entry.kind)),
+              entry.ref ? h('span', { className: 'ofish-log-ref' }, String(entry.ref)) : null,
+            ),
+            h('div', { className: 'ofish-log-title' }, String(entry.title ?? '')),
+            summary !== '' ? h('div', { className: 'ofish-log-summary' }, summary.slice(0, 140)) : null,
+          ),
+          open
+            ? h(
+                'div',
+                { className: 'ofish-log-detail-wrap', id: 'ofish-log-detail-' + entry.id },
+                h('pre', { className: 'ofish-log-detail' }, detail || '(无详情)'),
+              )
+            : null,
+        );
+      });
+
+      return h(
+        'div',
+        { className: 'ofish-logs' },
+        h(
+          'div',
+          { className: 'ofish-log-meta' },
+          h('span', null, '记录 compile 编译 / compact 记忆整理 / 消息写入 / 任务与落盘；仅当前面板打开时自动更新。'),
+          h(
+            'span',
+            { className: 'ofish-log-count' },
+            '显示 ' +
+              visible.length +
+              ' / 本地 ' +
+              entries.length +
+              ' 条' +
+              (auto ? ' · 自动更新中' : ' · 已暂停自动更新'),
+          ),
+        ),
+        toolbar,
+        error ? h('div', { className: 'ofish-log-error' }, '日志加载失败：' + error) : null,
+        loading && entries.length === 0
+          ? h('div', { className: 'ofish-log-state' }, '正在加载详情日志…')
+          : ordered.length === 0
+            ? h(
+                'div',
+                { className: 'ofish-log-state' },
+                entries.length === 0 ? '暂无详情日志（开始通话或整理上下文后出现记录）' : '当前类型没有日志',
+              )
+            : h('div', { className: 'ofish-log-list ofish-scroll' }, rows),
+      );
+    }
+
     function OmniFishFloating(props) {
       const sessionInfo = props.useSessions(selectCurrentSession, sameSessionInfo);
       const activePanelId = props.usePanelInfo((state) => state.activePanelId);
@@ -2528,6 +2892,9 @@ void main() {
       // 侧边栏模式始终展示完整面板；浮动模式的折叠状态只在切回浮动时恢复。
       const compact = !isSidebar && collapsed;
       const [messagesOpen, setMessagesOpen] = useState(false);
+      const [logsOpen, setLogsOpen] = useState(false);
+      const [sidebarTab, setSidebarTab] = useState(DEFAULT_SIDEBAR_TAB);
+      const sidebarTabRefs = useRef([]);
       const [tasksExpanded, setTasksExpanded] = useState(false);
       const [settingsOpen, setSettingsOpen] = useState(firstRun);
       const [position, setPosition] = useState(() => {
@@ -2781,6 +3148,7 @@ void main() {
       // 卡片默认关闭；仅在挂载后恢复上次打开状态（避免组件渲染初始状态就被持久化值打开）。
       useEffect(() => {
         if (initialPrefs.messagesOpen === true) setMessagesOpen(true);
+        if (initialPrefs.logsOpen === true) setLogsOpen(true);
         if (initialPrefs.settingsOpen === true) setSettingsOpen(true);
       }, []);
 
@@ -2792,6 +3160,7 @@ void main() {
             JSON.stringify({
               collapsed,
               messagesOpen,
+              logsOpen,
               settingsOpen,
               right: position ? position.right : undefined,
               bottom: position ? position.bottom : undefined,
@@ -2800,7 +3169,7 @@ void main() {
         } catch {
           /* 忽略：隐私模式或 localStorage 不可用 */
         }
-      }, [collapsed, messagesOpen, settingsOpen, position]);
+      }, [collapsed, messagesOpen, logsOpen, settingsOpen, position]);
 
       useEffect(() => {
         if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
@@ -2842,10 +3211,22 @@ void main() {
         };
       }, [isSidebar]);
 
-      // 窄屏（视口或 overlay frame）只保留一张卡片，避免消息详情与设置互相遮挡。
+      // 窄屏（视口或 overlay frame）只保留一张卡片，避免消息详情、详情日志与设置互相遮挡。
       useEffect(() => {
-        if (narrowLayout && messagesOpen && settingsOpen) setSettingsOpen(false);
-      }, [narrowLayout, messagesOpen, settingsOpen]);
+        if (!narrowLayout) return;
+        let open = 0;
+        if (messagesOpen) open += 1;
+        if (logsOpen) open += 1;
+        if (settingsOpen) open += 1;
+        if (open <= 1) return;
+        // 最后打开的卡片优先：日志 > 消息 > 设置；日志打开时收起其它卡片。
+        if (logsOpen) {
+          if (messagesOpen) setMessagesOpen(false);
+          if (settingsOpen) setSettingsOpen(false);
+        } else if (messagesOpen) {
+          setSettingsOpen(false);
+        }
+      }, [narrowLayout, messagesOpen, logsOpen, settingsOpen]);
 
       // 浮窗只允许落在 overlay frame 内，避免拖动/缩放后跑出可见区域。
       // 宽屏卡片在窗口左侧时，还要为卡片预留宽度，否则窗口被拖到左边会把卡片裁掉。
@@ -2881,7 +3262,7 @@ void main() {
           if (ro) ro.disconnect();
           window.removeEventListener('resize', clamp);
         };
-      }, [isSidebar, collapsed, messagesOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
+      }, [isSidebar, collapsed, messagesOpen, logsOpen, settingsOpen, narrowLayout, frameSize.width, frameSize.height]);
 
       // 收起 / 展开后恢复该状态上次保存的位置；位置由用户拖动或初始锚点决定。
       const setCollapsedKeepingOrb = (next) => {
@@ -2955,6 +3336,10 @@ void main() {
       // 未连接时点击 orb 开始/打开通话；已连接时点击 orb 进入消息详情，不再由 orb 结束通话。
       // 结束通话只走底部“结束通话”按钮；折叠/展开只影响窗口形态。
       const openDetailsFromOrb = () => {
+        if (isSidebar) {
+          setSidebarTab('messages');
+          return;
+        }
         if (compact) setCollapsedKeepingOrb(false);
         setMessagesOpen(true);
       };
@@ -4093,11 +4478,12 @@ void main() {
           status.status === 'listening' ||
           status.status === 'running-agent');
 
-      // transcript 更新时自动滚到底部（只在消息详情卡片打开时滚动）
+      // transcript 更新时自动滚到底部（浮动模式在消息卡片打开时；侧边栏模式在「消息」页激活时）
       useEffect(() => {
-        const el = messagesOpen ? msgListRef.current : null;
+        const visible = isSidebar ? sidebarTab === 'messages' : messagesOpen;
+        const el = visible ? msgListRef.current : null;
         if (el) el.scrollTop = el.scrollHeight;
-      }, [transcript.length, messagesOpen]);
+      }, [transcript.length, messagesOpen, isSidebar, sidebarTab]);
 
       const renderRow = (m, i) => {
         const role = m && m.role;
@@ -4191,12 +4577,37 @@ void main() {
       const toggleMessagesCard = () => {
         const next = !messagesOpen;
         setMessagesOpen(next);
-        if (next && narrowLayout) setSettingsOpen(false);
+        if (next && narrowLayout) {
+          setSettingsOpen(false);
+          setLogsOpen(false);
+        }
+      };
+      const toggleLogsCard = () => {
+        const next = !logsOpen;
+        setLogsOpen(next);
+        if (next && narrowLayout) {
+          setMessagesOpen(false);
+          setSettingsOpen(false);
+        }
       };
       const toggleSettingsCard = () => {
         const next = !settingsOpen;
         setSettingsOpen(next);
-        if (next && narrowLayout) setMessagesOpen(false);
+        if (next && narrowLayout) {
+          setMessagesOpen(false);
+          setLogsOpen(false);
+        }
+      };
+      // 侧边栏页面 tab 键盘导航：左右移动并激活，Home/End 跳到首尾。
+      const onSidebarTabKeyDown = (event, index) => {
+        const nextIndex = nextSidebarTabIndex(index, event.key, SIDEBAR_TABS.length);
+        if (nextIndex < 0) return;
+        const nextTab = SIDEBAR_TABS[nextIndex];
+        if (!nextTab) return;
+        event.preventDefault();
+        setSidebarTab(nextTab.id);
+        const element = sidebarTabRefs.current[nextIndex];
+        if (element && typeof element.focus === 'function') element.focus();
       };
       const switchToSidebarMode = () => {
         const error = omniFishModeController
@@ -4397,23 +4808,31 @@ void main() {
             h(
               'div',
               { className: 'ofish-header-actions' },
-              runningTaskBadge,
-              cardButton(
-                'ofish-open-messages',
-                '消息详情',
-                messagesOpen,
-                iconChat(15),
-                'ofish-card-messages',
-                toggleMessagesCard,
-              ),
-              cardButton(
-                'ofish-open-settings',
-                '设置',
-                settingsOpen,
-                iconSettings(15),
-                'ofish-card-settings',
-                toggleSettingsCard,
-              ),
+              // 侧边栏模式用页面 tab 承载消息/详情日志/设置，不再保留会打开卡片堆叠的按钮。
+              sidebarHeader ? null : runningTaskBadge,
+              sidebarHeader
+                ? null
+                : cardButton(
+                    'ofish-open-messages',
+                    '消息详情',
+                    messagesOpen,
+                    iconChat(15),
+                    'ofish-card-messages',
+                    toggleMessagesCard,
+                  ),
+              sidebarHeader
+                ? null
+                : cardButton('ofish-open-logs', '详情日志', logsOpen, iconLogs(15), 'ofish-card-logs', toggleLogsCard),
+              sidebarHeader
+                ? null
+                : cardButton(
+                    'ofish-open-settings',
+                    '设置',
+                    settingsOpen,
+                    iconSettings(15),
+                    'ofish-card-settings',
+                    toggleSettingsCard,
+                  ),
               modeSwitchButton(!sidebarHeader),
               sidebarHeader
                 ? null
@@ -4653,8 +5072,9 @@ void main() {
         h('span', { className: 'ofish-orb-control-label' }, soundMuted ? '恢复聆听' : '闭上耳朵'),
       );
       // 卡片只做侧边弹层，不再通过移动窗口来给卡片腾空间；窗口位置始终由用户/默认锚点决定。
-      const cardsVisible = !compact && (messagesOpen || settingsOpen);
-      const cardsStacked = cardsVisible && !narrowLayout && messagesOpen && settingsOpen;
+      const cardsVisible = !compact && (messagesOpen || logsOpen || settingsOpen);
+      const cardsStacked =
+        cardsVisible && !narrowLayout && [messagesOpen, logsOpen, settingsOpen].filter(Boolean).length > 1;
       const cardsNeed = 360 + FLOAT_CARD_GAP;
       let cardsSide = 'left';
       if (cardsVisible && !narrowLayout) {
@@ -4726,6 +5146,8 @@ void main() {
               { className: 'ofish-status' },
               h('span', { className: 'ofish-dot' + (activeStatus ? ' is-live' : '') }),
               h('span', null, statusLabel),
+              // 侧边栏模式：任务数量角标放在「对话」页状态旁；浮动模式仍由顶部栏显示。
+              isSidebar ? runningTaskBadge : null,
             )
           : null,
         !compact && (sessionBindingMismatch || sessionSwitchedDuringCall)
@@ -4781,6 +5203,8 @@ void main() {
         taskList,
         rows.length > 0 ? h('div', { className: 'ofish-list ofish-scroll', ref: msgListRef }, rows) : emptyMessages,
       );
+
+      const logsPane = h(DetailLogsPane);
 
       const settingsPane = h(
         'div',
@@ -5119,6 +5543,29 @@ void main() {
             h('div', { className: 'ofish-float-card-body' }, messagesPane),
           )
         : null;
+      const logsCard = logsOpen
+        ? h(
+            'section',
+            { className: 'ofish-float-card', id: 'ofish-card-logs', 'aria-label': '详情日志' },
+            h(
+              'header',
+              { className: 'ofish-float-card-header' },
+              h('span', { className: 'ofish-float-card-title' }, iconLogs(15), h('span', null, '详情日志')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ofish-float-card-close',
+                  title: '关闭详情日志',
+                  'aria-label': '关闭详情日志',
+                  onClick: () => setLogsOpen(false),
+                },
+                iconClose(14),
+              ),
+            ),
+            h('div', { className: 'ofish-float-card-body' }, logsPane),
+          )
+        : null;
       const settingsCard = settingsOpen
         ? h(
             'section',
@@ -5143,8 +5590,8 @@ void main() {
           )
         : null;
       const cards =
-        !compact && (messagesCard || settingsCard)
-          ? h('div', { className: 'ofish-float-cards', ref: cardsRef }, messagesCard, settingsCard)
+        !compact && (messagesCard || logsCard || settingsCard)
+          ? h('div', { className: 'ofish-float-cards', ref: cardsRef }, messagesCard, logsCard, settingsCard)
           : null;
 
       const bottomBar = h(
@@ -5253,18 +5700,83 @@ void main() {
           )
         : null;
 
+      // 侧边栏页面 tab 栏：四个页面共用下方一个 tabpanel，一次只渲染当前页。
+      const sidebarTabBar = h(
+        'div',
+        {
+          className: 'ofish-sidebar-tabs',
+          id: 'ofish-sidebar-tablist',
+          role: 'tablist',
+          'aria-label': 'omni-fish 侧边栏页面',
+        },
+        SIDEBAR_TABS.map((tab, index) => {
+          const selected = sidebarTab === tab.id;
+          const icon =
+            tab.id === 'messages'
+              ? iconChat(14)
+              : tab.id === 'logs'
+                ? iconLogs(14)
+                : tab.id === 'settings'
+                  ? iconSettings(14)
+                  : iconChat(14);
+          return h(
+            'button',
+            {
+              key: tab.id,
+              type: 'button',
+              role: 'tab',
+              id: 'ofish-sidebar-tab-' + tab.id,
+              className: 'ofish-sidebar-tab' + (selected ? ' is-active' : ''),
+              'aria-selected': selected,
+              'aria-controls': SIDEBAR_TAB_PANEL_ID,
+              tabIndex: selected ? 0 : -1,
+              title: tab.label,
+              ref: (element) => {
+                sidebarTabRefs.current[index] = element;
+              },
+              onClick: () => setSidebarTab(tab.id),
+              onKeyDown: (event) => onSidebarTabKeyDown(event, index),
+            },
+            icon,
+            h('span', { className: 'ofish-sidebar-tab-label' }, tab.label),
+          );
+        }),
+      );
+      const sidebarChatPage = h(
+        'div',
+        { className: 'ofish-sidebar-page-scroll' },
+        userLineBlock,
+        chatPane,
+        cameraPreview,
+        contextMeter,
+      );
+      // 只有选中的页面会进入 React 树：切走「详情日志」时 DetailLogsPane 直接卸载并清理轮询。
+      const sidebarPageBody =
+        sidebarTab === 'messages'
+          ? messagesPane
+          : sidebarTab === 'logs'
+            ? logsPane
+            : sidebarTab === 'settings'
+              ? settingsPane
+              : sidebarChatPage;
+      const sidebarPage = h(
+        'div',
+        {
+          className: 'ofish-sidebar-page',
+          id: SIDEBAR_TAB_PANEL_ID,
+          role: 'tabpanel',
+          'aria-labelledby': 'ofish-sidebar-tab-' + sidebarTab,
+          tabIndex: 0,
+        },
+        sidebarPageBody,
+      );
+
       // 侧边栏模式复用同一个组件实例：只改变渲染容器，不卸载通话/音频状态。
       const sidebarApp = h(
         'div',
         { className: 'ofish-root ofish-sidebar-app' },
         h('style', null, CSS),
-        h(
-          'div',
-          { className: 'ofish-sidebar-shell' },
-          sidebarHeader,
-          h('div', { className: 'ofish-sidebar-scroll' }, userLineBlock, chatPane, cameraPreview, contextMeter, cards),
-          bottomBar,
-        ),
+        h('div', { className: 'ofish-sidebar-shell' }, sidebarHeader, sidebarTabBar, sidebarPage, bottomBar),
       );
 
       if (isSidebar) {

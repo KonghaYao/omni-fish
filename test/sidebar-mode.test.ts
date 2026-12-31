@@ -494,13 +494,18 @@ describe('侧边栏模式隐藏浮动 overlay，复用同一套核心能力', ()
     const branch = (() => {
       let found: ts.IfStatement | undefined;
       walk(host, (node) => {
-        if (!found && ts.isIfStatement(node) && node.expression.getText(sourceFile).trim() === 'isSidebar') {
+        if (
+          !found &&
+          ts.isIfStatement(node) &&
+          node.expression.getText(sourceFile).trim() === 'isSidebar' &&
+          node.thenStatement.getText(sourceFile).includes('ReactDOM.createPortal')
+        ) {
           found = node;
         }
       });
       return found;
     })();
-    expect(branch, 'OmniFishFloating 应有 if (isSidebar) 渲染分支').toBeDefined();
+    expect(branch, 'OmniFishFloating 应有 if (isSidebar) 的 portal 渲染分支').toBeDefined();
     const branchText = branch!.thenStatement.getText(sourceFile);
     expect(branchText).toContain('return null');
     expect(branchText).toContain('ReactDOM.createPortal');
@@ -512,17 +517,19 @@ describe('侧边栏模式隐藏浮动 overlay，复用同一套核心能力', ()
     expect(portalCall!.arguments[1].getText(sourceFile)).toBe('sidebarPortalTarget');
   });
 
-  it('侧边栏应用复用 chatPane / contextMeter / cards / bottomBar / sidebarHeader', () => {
+  it('侧边栏应用使用 tab 栏与页面容器，不再渲染卡片堆叠', () => {
     const app = findVariableDeclaration('sidebarApp');
     expect(app, '缺少 sidebarApp 声明').toBeDefined();
     const root = hCallsIn(app!.initializer!).find((call) => hCallClassName(call).includes('ofish-sidebar-app'));
     expect(root, 'sidebarApp 应有侧边栏根节点').toBeDefined();
     const identifiers = collectIdentifiers(root!);
-    for (const name of ['sidebarHeader', 'chatPane', 'contextMeter', 'cards', 'bottomBar']) {
-      expect(identifiers, `侧边栏模式应复用 ${name}`).toContain(name);
+    for (const name of ['sidebarHeader', 'sidebarTabBar', 'sidebarPage', 'bottomBar']) {
+      expect(identifiers, `侧边栏模式应包含 ${name}`).toContain(name);
     }
+    expect(identifiers, '侧边栏模式不应再直接渲染浮动卡片堆叠').not.toContain('cards');
     const text = root!.getText(sourceFile);
     expect(text).not.toContain('ofish-floating');
+    expect(text).not.toContain('ofish-float-card');
   });
 
   it('侧边栏模式强制展开（compact=false），浮动折叠/启动器不会出现在侧边栏', () => {
@@ -537,8 +544,11 @@ describe('侧边栏模式隐藏浮动 overlay，复用同一套核心能力', ()
   });
 
   it('侧边栏模式仍包含通话控制、状态、orb、恢复聆听、消息与设置', () => {
-    const app = findVariableDeclaration('sidebarApp')!.getText(sourceFile);
-    expect(app).toContain('chatPane');
+    const chatPage = findVariableDeclaration('sidebarChatPage')!.getText(sourceFile);
+    expect(chatPage).toContain('userLineBlock');
+    expect(chatPage).toContain('chatPane');
+    expect(chatPage).toContain('cameraPreview');
+    expect(chatPage).toContain('contextMeter');
     const chatPane = findVariableDeclaration('chatPane')!.getText(sourceFile);
     expect(chatPane).toContain('orbArea');
     expect(chatPane).toContain('latestReplyBlock');

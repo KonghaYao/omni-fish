@@ -9,6 +9,7 @@ import {
   MEMORY_TASK_LIST_MAX_CHARS,
   MEMORY_TASK_LIST_MAX_ITEMS,
   MEMORY_TASK_LIST_TITLE,
+  MEMORY_TIMEOUT_MS,
   buildCompactionPrompt,
   buildMemorySegment,
   buildTaskListSegment,
@@ -135,6 +136,7 @@ const PREFS_PATH = join(PLUGIN_ROOT, '.omni-prefs.json');
 const HISTORY_PATH = join(PLUGIN_ROOT, '.omni-history.json');
 const MEMORY_PATH = join(PLUGIN_ROOT, '.omni-memory.json');
 const OUTBOX_PATH = join(PLUGIN_ROOT, '.omni-outbox.json');
+const LOGS_PATH = join(PLUGIN_ROOT, '.omni-detail-logs.json');
 
 type RouteRecord = {
   kind?: string;
@@ -276,6 +278,7 @@ type BootFiles = {
   history?: unknown;
   memory?: unknown;
   outbox?: unknown;
+  logs?: unknown;
 };
 
 /**
@@ -292,6 +295,7 @@ const boot = (files: BootFiles = {}): Harness => {
   writeSeed(HISTORY_PATH, files.history);
   writeSeed(MEMORY_PATH, files.memory);
   writeSeed(OUTBOX_PATH, files.outbox);
+  writeSeed(LOGS_PATH, files.logs);
   fsMock.readFileSync.mockClear();
   fsMock.statSync.mockClear();
   fsMock.existsSync.mockClear();
@@ -339,6 +343,22 @@ const invokeRoute = async (path: string, body: Record<string, unknown> = {}) => 
     status: res.statusCode,
     body: res.body === '' ? null : JSON.parse(res.body),
     res,
+  };
+};
+
+/** 读取详情日志 API（handler 路由），可按 query 验证 limit/since/kind。 */
+const logsOf = async (query = '') => {
+  const route = requireHarness().routes.find((item) => item.path === '/api/omni-fish/v4/logs');
+  expect(route?.handler, '缺少 /api/omni-fish/v4/logs 路由').toBeDefined();
+  const res = createResponse();
+  await route!.handler!({ method: 'GET', url: '/api/omni-fish/v4/logs' + query }, res);
+  return JSON.parse(res.body) as {
+    logs: Array<{ id: string; ts: number; kind: string; title: string; detail: string; ref?: string }>;
+    count: number;
+    total: number;
+    nextSince: string | null;
+    hasMore: boolean;
+    kinds: Record<string, number>;
   };
 };
 
@@ -1070,5 +1090,186 @@ describe('虚拟 Omni 会话与长时模拟', () => {
     const afterStop = await statusOf();
     expect(afterStop.context.percent).toBe(before.context.percent);
     expect(afterStop.context.usedTokens).toBe(before.context.usedTokens);
+  });
+
+  it('详情日志记录 compile 与 message-write，并按 kind/since/limit 提供独立 API', async () => {
+    boot({
+      prefs: {
+        systemPrompt:
+          '详情日志测试开头 Authorization: Bearer top-secret-token-1234567890 sk-live-supersecretvalue ' +
+          '填充'.repeat(200) +
+          '系统提示尾部标记不应进入日志',
+        cua: true,
+      },
+      memory: { compact: '旧长期记忆-用于编译日志', compactedThrough: 50, updatedAt: 51 },
+    });
+    installMainAgent('detail-log-agent');
+    const client = await startSession({
+      sessionId: 'detail-log-agent',
+      clientDevice: { kind: 'mobile', os: 'iOS', browser: 'Safari' },
+    });
+    let page = await logsOf('?limit=500');
+    const compile = page.logs.find((entry) => entry.kind === 'compile' && entry.title.includes('上下文编译'));
+    expect(compile, '缺少 compile 详情日志').toBeDefined();
+    expect(compile!.ts).toBeGreaterThan(0);
+    expect(compile!.detail).toContain('长期记忆 compact');
+    expect(compile!.detail).toContain('旧长期记忆-用于编译日志');
+    expect(compile!.detail).toContain('CUA 桌面操作提示: 已注入');
+    expect(compile!.detail).toContain('用户端设备标签: 【用户端】手机/平板 / iOS / Safari');
+    expect(compile!.detail).toContain('长期记忆 compact 版本');
+    expect(compile!.detail).toContain('compactedThrough=50');
+    expect(compile!.detail).not.toContain('top-secret-token');
+    expect(compile!.detail).not.toContain('sk-live-supersecretvalue');
+    expect(compile!.detail).not.toContain('Authorization: Bearer');
+    expect(compile!.detail).not.toContain('系统提示尾部标记');
+    expect(page.logs.map((entry) => entry.detail).join('\n')).not.toContain('test-key');
+
+    await client.onEvent({ type: 'spoken', text: '详情日志助手回复' });
+    page = await logsOf('?kind=message-write');
+    const assistantWrite = page.logs.find(
+      (entry) => entry.title.includes('assistant 消息写入') && entry.detail.includes('详情日志助手回复'),
+    );
+    expect(assistantWrite, '缺少 assistant message-write 日志').toBeDefined();
+    expect(assistantWrite!.detail).toContain('角色: assistant');
+    expect(assistantWrite!.detail).toContain('消息写入时间:');
+    const status = await statusOf();
+    const assistantEntry = status.transcript.find((entry) => entry.text === '详情日志助手回复');
+    expect(assistantWrite!.detail).toContain(`消息自身 ts: ${assistantEntry?.ts}`);
+
+    await emitDelegate(client, 'log-call', '检查详情日志写入');
+    const afterDelegate = await logsOf('?kind=message-write');
+    const taskWrite = afterDelegate.logs.find(
+      (entry) => entry.title.includes('task 消息写入') && entry.detail.includes('检查详情日志写入'),
+    );
+    expect(taskWrite).toBeDefined();
+    expect(taskWrite!.detail).toContain('角色: task');
+    expect(taskWrite!.detail).toContain('taskId: main-1');
+
+    const cursorPage = await logsOf('?limit=20');
+    const cursor = cursorPage.logs[cursorPage.logs.length - 1].id;
+    await client.onEvent({ type: 'spoken', text: '详情日志增量消息' });
+    const delta = await logsOf('?limit=20&since=' + encodeURIComponent(cursor));
+    expect(delta.logs.some((entry) => entry.detail.includes('详情日志增量消息'))).toBe(true);
+    expect(delta.logs.every((entry) => entry.id !== cursor)).toBe(true);
+
+    const onlyCompile = await logsOf('?kind=compile');
+    expect(onlyCompile.logs.length).toBeGreaterThan(0);
+    expect(onlyCompile.logs.every((entry) => entry.kind === 'compile')).toBe(true);
+    const limited = await logsOf('?limit=2');
+    expect(limited.logs).toHaveLength(2);
+  });
+
+  it('详情日志记录记忆整理触发/成功、旧新 compact 与 transcript 范围，并记录长期记忆落盘', async () => {
+    boot({
+      history: {
+        version: 1,
+        savedAt: 1,
+        transcript: [
+          { role: 'user', text: '整理日志用的旧用户原话', ts: 100 },
+          { role: 'assistant', text: '整理日志用的旧回复', ts: 200 },
+        ],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      memory: { compact: '旧记忆内容', compactedThrough: 50, updatedAt: 51 },
+    });
+    installMainAgent('detail-log-compact');
+    configureCompaction('新记忆内容：用户偏好中文。');
+    await startSession({ sessionId: 'detail-log-compact' });
+
+    const result = await invokeRoute('/api/omni-fish/v4/compact', { force: true });
+    expect(result.body.ok).toBe(true);
+    expect(result.body.compacted).toBe(true);
+
+    const page = await logsOf('?kind=compact');
+    const trigger = page.logs.find((entry) => entry.title === '记忆整理触发');
+    expect(trigger).toBeDefined();
+    expect(trigger!.detail).toContain('trigger=manual');
+    expect(trigger!.detail).toContain('force=true; allPending=true; contextRotation=false');
+    const success = page.logs.find((entry) => entry.title === '记忆整理成功');
+    expect(success, '缺少记忆整理成功日志').toBeDefined();
+    expect(success!.detail).toContain('结果: success');
+    expect(success!.detail).toContain('触发原因: 手动接口 /compact 触发');
+    expect(success!.detail).toContain('选中的 transcript 条目: 2');
+    expect(success!.detail).toContain('transcript 时间范围: 100 .. 200');
+    expect(success!.detail).toContain('旧 compact 完整内容:\n旧记忆内容');
+    expect(success!.detail).toContain('新 compact 完整内容:\n新记忆内容：用户偏好中文。');
+    expect(success!.detail).toContain('耗时:');
+    expect(success!.ref).toBe(trigger!.ref);
+    expect(page.logs.some((entry) => entry.title.includes('记忆整理超时'))).toBe(false);
+
+    const all = await logsOf();
+    const memoryWrite = all.logs.find((entry) => entry.kind === 'memory-write' && entry.title.includes('长期记忆落盘'));
+    expect(memoryWrite, '缺少记忆落盘日志').toBeDefined();
+    expect(memoryWrite!.detail).toContain('路径: .omni-memory.json');
+    expect(memoryWrite!.detail).toContain('触发: manual');
+  });
+
+  it('记忆整理超时只记录 timeout，不记录成功也不覆盖旧记忆', async () => {
+    vi.useFakeTimers();
+    boot({
+      history: {
+        version: 1,
+        savedAt: 1,
+        transcript: [
+          { role: 'user', text: '超时前旧原话', ts: 100 },
+          { role: 'assistant', text: '超时前旧回复', ts: 200 },
+        ],
+        tasks: [],
+        taskSeq: 0,
+        mainTaskId: null,
+      },
+      memory: { compact: '超时前旧记忆', compactedThrough: 50, updatedAt: 51 },
+    });
+    installMainAgent('detail-log-timeout');
+    requireHarness().subagents.startActivation.mockImplementation(async () => ({
+      childId: 'compact-child',
+      name: 'compact-subagent',
+      result: new Promise(() => {}),
+      dispose: vi.fn(async () => {}),
+    }));
+    await startSession({ sessionId: 'detail-log-timeout' });
+    const pending = invokeRoute('/api/omni-fish/v4/compact', { force: true });
+    await vi.advanceTimersByTimeAsync(MEMORY_TIMEOUT_MS + 2000);
+    const result = await pending;
+    expect(result.body.ok).toBe(false);
+    expect(result.body.error).toContain('超时');
+
+    const page = await logsOf('?kind=compact');
+    const timeout = page.logs.find((entry) => entry.title.includes('记忆整理超时'));
+    expect(timeout, '缺少记忆整理超时日志').toBeDefined();
+    expect(timeout!.detail).toContain('结果: timeout');
+    expect(timeout!.detail).toContain('新 compact: 未写入');
+    expect(timeout!.detail).toContain('超时前旧记忆');
+    expect(page.logs.some((entry) => entry.title === '记忆整理成功')).toBe(false);
+    expect(page.logs.some((entry) => entry.title.includes('记忆整理失败'))).toBe(false);
+
+    const status = await statusOf();
+    expect(status.memory.compactions).toBe(0);
+    expect(status.memory.compactChars).toBe('超时前旧记忆'.length);
+  });
+
+  it('详情日志持久化后可在重新装配时读回，新日志延续 id 序号', async () => {
+    boot({
+      logs: {
+        version: 1,
+        savedAt: 1,
+        nextSeq: 4,
+        logs: [
+          { id: 'l-1', ts: 11, kind: 'compile', title: '旧编译日志', detail: '旧编译详情' },
+          { id: 'l-2', ts: 22, kind: 'message-write', title: '旧消息日志', detail: '旧消息详情' },
+        ],
+      },
+    });
+    const before = await logsOf('?limit=10');
+    expect(before.logs.map((entry) => entry.id)).toEqual(['l-1', 'l-2']);
+    expect(before.logs[0].title).toBe('旧编译日志');
+    installMainAgent('detail-log-persist');
+    await startSession({ sessionId: 'detail-log-persist' });
+    const after = await logsOf('?since=l-2&limit=10');
+    expect(after.logs.length).toBeGreaterThan(0);
+    expect(after.logs[0].id).toBe('l-4');
+    expect(after.logs.every((entry) => entry.id !== 'l-1' && entry.id !== 'l-2')).toBe(true);
   });
 });

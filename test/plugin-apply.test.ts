@@ -41,6 +41,7 @@ const EXPECTED_ROUTES = [
   '/api/omni-fish/v4/config',
   '/api/omni-fish/v4/start',
   '/api/omni-fish/v4/stop',
+  '/api/omni-fish/v4/logs',
   '/api/omni-fish/v4/compact',
   '/api/omni-fish/v4/key',
   '/api/omni-fish/v4/voice',

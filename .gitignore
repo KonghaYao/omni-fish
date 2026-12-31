@@ -7,6 +7,7 @@ node_modules/
 
 .omni-voices/
 .omni-outbox.json
+.omni-detail-logs.json
 coverage/
 .vitest/
 *.tsbuildinfo

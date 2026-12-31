@@ -15,6 +15,7 @@ import { MiniCpmClient, loadWsModule } from './lib/minicpm-client.js';
 import { delegateTaskToolFor } from './lib/tools.js';
 import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS, taskMatchesMessage, isDuplicateTranscriptEntry, mergeAssistantTranscriptChunks, toolCallTranscriptText, dedupeTranscriptList, omniStandaloneText, dedupeAmendments, buildUserSpeechContext, } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
+import { createDetailLogStore, redactSensitiveText } from './lib/detail-log.js';
 import { parseCancelTaskRequest, resolveCancelTaskRequest } from './lib/task-cancel.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
@@ -34,6 +35,7 @@ const PREFS_PATH = join(PLUGIN_ROOT, '.omni-prefs.json');
 const HISTORY_PATH = join(PLUGIN_ROOT, '.omni-history.json');
 const MEMORY_PATH = join(PLUGIN_ROOT, '.omni-memory.json');
 const OUTBOX_PATH = join(PLUGIN_ROOT, '.omni-outbox.json');
+const DETAIL_LOGS_PATH = join(PLUGIN_ROOT, '.omni-detail-logs.json');
 const HISTORY_TRANSCRIPT_LIMIT = 400;
 const HISTORY_TASK_LIMIT = 30;
 /** 上行：16kHz mono PCM16，1 unit = 1s。 */
@@ -310,11 +312,76 @@ export function apply(ctx, config = {}) {
     catch {
         /* 无长期记忆或解析失败：从空开始 */
     }
+    // ---- 详情日志：宿主内部操作的可观察记录（有界、可选持久化、独立 API） ----
+    const detailLogs = createDetailLogStore({
+        saved: (() => {
+            try {
+                return JSON.parse(readFileSync(DETAIL_LOGS_PATH, 'utf8'));
+            }
+            catch {
+                return undefined;
+            }
+        })(),
+    });
+    let detailLogTimer = null;
+    let detailLogWriting = false;
+    let detailLogDirty = false;
+    const writeDetailLogFile = async () => {
+        if (detailLogWriting) {
+            detailLogDirty = true;
+            return;
+        }
+        detailLogWriting = true;
+        try {
+            const body = JSON.stringify(detailLogs.snapshot(), null, 2);
+            const tmp = DETAIL_LOGS_PATH + '.' + process.pid + '.tmp';
+            await writeFile(tmp, body, 'utf8');
+            await rename(tmp, DETAIL_LOGS_PATH);
+        }
+        catch (error) {
+            console.warn('omni-fish: 详情日志持久化失败', error);
+        }
+        finally {
+            detailLogWriting = false;
+            if (detailLogDirty) {
+                detailLogDirty = false;
+                scheduleDetailLogWrite();
+            }
+        }
+    };
+    const scheduleDetailLogWrite = () => {
+        if (detailLogTimer !== null)
+            return;
+        detailLogTimer = setTimeout(() => {
+            detailLogTimer = null;
+            void writeDetailLogFile();
+        }, 500);
+        if (typeof detailLogTimer.unref === 'function')
+            detailLogTimer.unref();
+    };
+    /** 记录一条详情日志；详情统一经脱敏/截断后入库。 */
+    const logDetail = (kind, title, detail, ref) => {
+        const text = Array.isArray(detail)
+            ? detail.join('\n')
+            : detail === null || detail === undefined
+                ? ''
+                : String(detail);
+        const entry = detailLogs.add({ kind, title, detail: text, ...(ref !== undefined ? { ref } : {}) });
+        scheduleDetailLogWrite();
+        return entry;
+    };
+    const detailLogTime = (ts) => new Date(ts).toISOString();
+    const detailLogPreview = (text, max = 260) => {
+        const flat = redactSensitiveText(text).replace(/\s+/g, ' ').trim();
+        return flat.length > max ? flat.slice(0, max) + '…' : flat;
+    };
+    const sha256Short = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
     const bridge = createDshBridge(ctx);
     let client = null;
     let audioUnits = 0;
     let activeSessionId = '';
     let sessionGen = 0;
+    let lastCompileLogRef = '';
     let lastStartOpts = null;
     let contextCompactionRequested = false;
     let contextCompactionRetryAt = 0;
@@ -470,6 +537,7 @@ export function apply(ctx, config = {}) {
                     outbox.items.splice(idx, 1);
                 const entry = state.tasks.find((t) => t.id === item.taskId) || null;
                 if (entry) {
+                    const beforeStatus = entry.status;
                     const failed = item.outcome === 'error';
                     if (failed) {
                         entry.status = 'error';
@@ -495,6 +563,12 @@ export function apply(ctx, config = {}) {
                         clearReplyFallback(entry.id);
                         entry.replyReminderKey = '';
                         entry.replyReminderCount = 0;
+                    }
+                    if (beforeStatus !== entry.status) {
+                        logTaskEvent(entry.status === 'error' ? '任务失败（outbox 补发）' : '任务完成（outbox 补发）', entry, [
+                            `结果字符: ${String(item.text ?? '').length}`,
+                            `结果: ${String(item.text ?? '')}`,
+                        ]);
                     }
                 }
                 push({
@@ -552,14 +626,29 @@ export function apply(ctx, config = {}) {
             return;
         }
         historyWriting = true;
+        const startedAt = Date.now();
         try {
-            const body = JSON.stringify(historySnapshot(), null, 2);
+            const snapshot = historySnapshot();
+            const body = JSON.stringify(snapshot, null, 2);
             const tmp = HISTORY_PATH + '.' + process.pid + '.tmp';
             await writeFile(tmp, body, 'utf8');
             await rename(tmp, HISTORY_PATH);
+            logDetail('history-write', '历史落盘 .omni-history.json', [
+                `写入时间: ${detailLogTime(Date.now())}`,
+                `路径: .omni-history.json`,
+                `transcript 条数: ${snapshot.transcript.length}; 最后一条 ts: ${snapshot.transcript[snapshot.transcript.length - 1]?.ts ?? '(无)'}`,
+                `任务条数: ${snapshot.tasks.length}; 文件字节: ${Buffer.byteLength(body, 'utf8')}`,
+                `耗时: ${Date.now() - startedAt}ms`,
+            ]);
         }
         catch (error) {
             console.warn('omni-fish: 历史持久化失败', error);
+            logDetail('history-write', '历史落盘失败 .omni-history.json', [
+                `时间: ${detailLogTime(Date.now())}`,
+                `路径: .omni-history.json`,
+                `错误: ${String(error?.message ?? error)}`,
+                `耗时: ${Date.now() - startedAt}ms`,
+            ]);
         }
         finally {
             historyWriting = false;
@@ -624,9 +713,15 @@ export function apply(ctx, config = {}) {
         // 只注入一行设备标签；设备边界规则已在系统提示词中，避免重复占上下文。
         return parts.length === 0 ? '' : `【用户端】${parts.join(' / ')}（可能≠host）`;
     };
+    // 记录本次 buildInit 实际装配了哪些段，供 start() 写 compile 详情日志。
+    let lastInitCompileMeta = null;
     const buildInit = (opts) => {
-        if (config.init !== undefined && config.init !== null && typeof config.init === 'object')
+        const customInit = config.init !== undefined && config.init !== null && typeof config.init === 'object';
+        if (customInit) {
+            lastInitCompileMeta = { custom: true, opts };
             return config.init;
+        }
+        const baseSystemPrompt = prefs.systemPrompt.trim() !== '' ? prefs.systemPrompt : defaultSystemPrompt;
         const clientDeviceSegment = buildClientDeviceSegment(opts.clientDevice);
         const systemText = [effectiveSystemPrompt(), clientDeviceSegment].filter((part) => part !== '').join('\n');
         const segments = [{ kind: 'text', text: systemText }];
@@ -641,6 +736,25 @@ export function apply(ctx, config = {}) {
             handoffParts.push(MEMORY_HANDOFF_PROMPT);
         if (handoffParts.length > 0)
             segments.push({ kind: 'text', text: handoffParts.join('\n\n') });
+        lastInitCompileMeta = {
+            custom: false,
+            opts,
+            baseSystemPrompt,
+            baseSystemPromptSource: prefs.systemPrompt.trim() !== '' ? '自定义设置（.omni-prefs.json）' : '内置默认提示词',
+            clientDeviceSegment,
+            cuaEnabled: prefs.cua === true,
+            cuaPromptChars: prefs.cua === true ? CUA_SYSTEM_PROMPT.length : 0,
+            cuaPromptTokens: prefs.cua === true ? estimateTextTokens(CUA_SYSTEM_PROMPT) : 0,
+            triggerEnabled: TRIGGER_WORD_FEATURE_ENABLED && prefs.triggerEnabled === true,
+            compactPresent: compactSegment !== '',
+            compactText: memory.compact,
+            compactedThrough: memory.compactedThrough,
+            compactUpdatedAt: memory.updatedAt,
+            compactionCount: memoryCompactionCount,
+            taskListSegment,
+            handoffText: handoffParts.join('\n\n'),
+            hasTaskList: taskListSegment !== '',
+        };
         // 不再注入最近原始对话：重连/新会话只靠 compact + 衔接提示。
         const init = {
             protocol_version: '5',
@@ -666,6 +780,64 @@ export function apply(ctx, config = {}) {
         }
         return init;
     };
+    /** 生成 session.init 编译详情的可读文本（完整系统提示只记录摘要与脱敏预览）。 */
+    const describeCompile = (init, meta, info = {}) => {
+        const at = Date.now();
+        const startedAt = typeof info.startedAt === 'number' ? info.startedAt : at;
+        const systemSegments = Array.isArray(init?.system?.segments) ? init.system.segments : [];
+        const tools = Array.isArray(init?.system?.tools) ? init.system.tools : [];
+        const compactVersion = `compactedThrough=${meta?.compactedThrough ?? memory.compactedThrough}; updatedAt=${meta?.compactUpdatedAt || memory.updatedAt || 0}; 成功整理次数=${meta?.compactionCount ?? memoryCompactionCount}; 当前记忆长度=${typeof meta?.compactText === 'string' ? meta.compactText.length : memory.compact.length}`;
+        const lines = [
+            `编译/注入时间: ${detailLogTime(at)}`,
+            `触发: ${info.reasonLabel || info.reason || '会话初始化'}`,
+            `会话: ${info.sessionId || '(未绑定)'}`,
+            `世代: #${info.generation ?? sessionGen + 1}`,
+            `协议: ${init?.protocol_version ?? '?'}; 输入模式: ${init?.input_mode ?? '?'}; mode: ${init?.mode ?? '?'}; tools(fc_duplex): ${init?.fc_duplex === true ? '开' : '关'}; max_spoken_tokens: ${init?.max_spoken_tokens ?? '?'}`,
+            `本地估算总量: ${estimateInitTokens(init)} tokens; system 段数: ${systemSegments.length}; 工具数: ${tools.length}`,
+            `长期记忆 compact 版本: ${compactVersion}`,
+            `参考音频: ${info.hasTtsPromptAudio ? `已提供（${ttsPromptShape} 形状，内容不记录）` : '未提供（默认音色）'}`,
+        ];
+        if (info.outcome)
+            lines.push(`结果: ${info.outcome}${info.error ? `; 错误: ${info.error}` : ''}`);
+        lines.push(`耗时: ${Math.max(0, at - startedAt)}ms`, '');
+        if (meta?.custom) {
+            lines.push('注意: 本次使用自定义 config.init 覆盖初始化，宿主无法按语义命名各段。');
+            systemSegments.forEach((segment, index) => {
+                const text = typeof segment?.text === 'string' ? segment.text : '';
+                lines.push(`[自定义 system 段 ${index + 1}/${systemSegments.length}] 字符: ${text.length}; tokens 约: ${estimateTextTokens(text)}; sha256: ${sha256Short(text)}`);
+                lines.push(`  脱敏预览: ${detailLogPreview(text)}`);
+            });
+        }
+        else {
+            lines.push('[段 1/2+] system prompt + 用户端设备标签');
+            lines.push(`  来源: ${meta?.baseSystemPromptSource || '内置默认提示词'}`);
+            const base = typeof meta?.baseSystemPrompt === 'string' ? meta.baseSystemPrompt : '';
+            lines.push(`  system prompt: 字符 ${base.length}; tokens 约 ${estimateTextTokens(base)}; sha256: ${sha256Short(base)}`);
+            lines.push(`  完整系统提示不写入日志；脱敏预览（前 260 字）: ${detailLogPreview(base)}`);
+            lines.push(`  CUA 桌面操作提示: ${meta?.cuaEnabled
+                ? `已注入（字符 ${meta.cuaPromptChars}，tokens 约 ${meta.cuaPromptTokens}）`
+                : '未注入（CUA 关闭）'}`);
+            lines.push(`  语音触发词提示: ${meta?.triggerEnabled ? '已注入' : '未注入（功能关闭或开关关闭）'}`);
+            lines.push(`  用户端设备标签: ${meta?.clientDeviceSegment || '(未提供)'}`);
+            lines.push(`  实际 system 段: 字符 ${systemSegments[0]?.text?.length ?? 0}; tokens 约 ${estimateTextTokens(systemSegments[0]?.text ?? '')}`);
+            if (meta?.compactPresent && systemSegments[1]) {
+                const text = String(systemSegments[1].text ?? '');
+                lines.push('[段 2/2+] 长期记忆 compact（来自 .omni-memory.json）');
+                lines.push(`  字符: ${text.length}; tokens 约: ${estimateTextTokens(text)}; ${compactVersion}`);
+                lines.push('  完整内容:');
+                lines.push(text);
+            }
+            if (meta?.handoffText && systemSegments[meta.compactPresent ? 2 : 1]) {
+                const text = String(systemSegments[meta.compactPresent ? 2 : 1].text ?? '');
+                lines.push('[段 末尾] 衔接提示（任务清单 + 继续提示，宿主生成）');
+                lines.push(`  字符: ${text.length}; tokens 约: ${estimateTextTokens(text)}; 包含任务清单: ${meta.hasTaskList ? '是' : '否'}`);
+                lines.push('  完整内容:');
+                lines.push(text);
+            }
+        }
+        lines.push(`工具定义: ${tools.map((tool) => tool?.name || '?').join(', ') || '(无)'}; 字符 ${JSON.stringify(tools).length}; tokens 约 ${estimateTextTokens(JSON.stringify(tools))}`);
+        return lines.join('\n');
+    };
     const buildUrl = (opts) => {
         if (endpoint === '')
             return '';
@@ -676,16 +848,30 @@ export function apply(ctx, config = {}) {
         return url.toString();
     };
     let lastAssistantChunk = null;
-    const push = (entry) => {
+    const push = (entry, meta = {}) => {
         if (!entry || typeof entry !== 'object')
             return;
         const prev = state.transcript[state.transcript.length - 1];
+        const source = typeof meta?.source === 'string' && meta.source !== '' ? meta.source : String(entry.role ?? 'unknown');
+        const writtenAt = Date.now();
+        const messageTs = typeof entry.ts === 'number' && Number.isFinite(entry.ts) ? entry.ts : writtenAt;
+        const messageRef = (typeof entry.taskId === 'string' && entry.taskId !== '' ? entry.taskId : '') ||
+            (typeof entry.toolName === 'string' && entry.toolName !== '' ? entry.toolName : '') ||
+            String(entry.role ?? 'message');
+        const baseLines = [
+            `消息写入时间: ${detailLogTime(writtenAt)}`,
+            `消息自身 ts: ${messageTs} (${detailLogTime(messageTs)})`,
+            `角色: ${entry.role ?? '(未知)'}; 来源/操作: ${source}`,
+            `taskId: ${entry.taskId ?? '(无)'}; toolName: ${entry.toolName ?? '(无)'}`,
+        ];
         if (entry.role === 'assistant') {
             // 同一个 spoken 分片可能在相邻事件中重复出现；按上一条原始 assistant 分片去重。
             if (lastAssistantChunk !== null &&
                 lastAssistantChunk.text === entry.text &&
-                Math.abs(Number(entry.ts) - Number(lastAssistantChunk.ts)) < 1500)
+                Math.abs(Number(entry.ts) - Number(lastAssistantChunk.ts)) < 1500) {
+                logDetail('message-write', 'assistant 消息被去重跳过（未写入）', [...baseLines, '原因: 相邻 assistant 分片文本相同且时间差 < 1500ms', `文本: ${String(entry.text ?? '')}`], messageRef);
                 return;
+            }
             lastAssistantChunk = { text: entry.text, ts: entry.ts };
             const a = Number(prev && prev.ts);
             const b = Number(entry.ts);
@@ -697,8 +883,16 @@ export function apply(ctx, config = {}) {
                 Number.isFinite(b) &&
                 b >= a &&
                 b - a <= ASSISTANT_CHUNK_MERGE_GAP_MS) {
-                prev.text += entry.text;
+                const added = String(entry.text ?? '');
+                prev.text += added;
                 prev.ts = entry.ts;
+                logDetail('message-write', 'assistant 消息合并写入（transcript 更新）', [
+                    ...baseLines,
+                    `合并方式: 追加到上一条 assistant（间隔 ${Math.max(0, b - a)}ms）`,
+                    `新增片段: ${added}`,
+                    `合并后完整文本: ${String(prev.text ?? '')}`,
+                    `写入后 transcript 条数: ${state.transcript.length}`,
+                ], messageRef);
                 scheduleHistoryWrite();
                 return;
             }
@@ -707,12 +901,19 @@ export function apply(ctx, config = {}) {
             lastAssistantChunk = null;
             // 防御性去重：相邻同 role、同文本、时间差很小（同 ts 或 <1.5s）的重复条目不写入。
             // user 消息不拦（用户可能真的连说两遍相同的话）。
-            if (DEDUPE_TRANSCRIPT_ROLES.has(entry.role) && isDuplicateTranscriptEntry(prev, entry, 1500))
+            if (DEDUPE_TRANSCRIPT_ROLES.has(entry.role) && isDuplicateTranscriptEntry(prev, entry, 1500)) {
+                logDetail('message-write', `${entry.role ?? '消息'} 消息被去重跳过（未写入）`, [...baseLines, '原因: 相邻同角色、同文本且时间差 < 1500ms', `文本: ${String(entry.text ?? '')}`], messageRef);
                 return;
+            }
         }
         state.transcript.push(entry);
         if (state.transcript.length > HISTORY_TRANSCRIPT_LIMIT)
             state.transcript.splice(0, state.transcript.length - HISTORY_TRANSCRIPT_LIMIT);
+        logDetail('message-write', `${entry.role ?? '消息'} 消息写入 transcript`, [
+            ...baseLines,
+            `文本: ${String(entry.text ?? '')}`,
+            `写入后 transcript 条数: ${state.transcript.length}（上限 ${HISTORY_TRANSCRIPT_LIMIT}）`,
+        ], messageRef);
         scheduleHistoryWrite();
     };
     /**
@@ -743,7 +944,7 @@ export function apply(ctx, config = {}) {
      */
     const userSpeech = createUserSpeechTranscriber({
         getService: getSpeechToText,
-        onText: (text) => push({ role: 'user', text, ts: Date.now() }),
+        onText: (text) => push({ role: 'user', text, ts: Date.now() }, { source: 'user-asr' }),
         warn: (message, error) => {
             if (error === undefined)
                 console.warn('[omni-fish] ' + message);
@@ -811,22 +1012,69 @@ export function apply(ctx, config = {}) {
         compactedThrough: memory.compactedThrough,
         updatedAt: memory.updatedAt,
     });
-    const writeMemoryFile = async () => {
+    const writeMemoryFile = async (meta = {}) => {
+        const startedAt = Date.now();
         try {
             const tmp = MEMORY_PATH + '.' + process.pid + '.tmp';
-            await writeFile(tmp, JSON.stringify(memorySnapshot(), null, 2), 'utf8');
+            const body = JSON.stringify(memorySnapshot(), null, 2);
+            await writeFile(tmp, body, 'utf8');
             await rename(tmp, MEMORY_PATH);
+            logDetail('memory-write', '长期记忆落盘 .omni-memory.json', [
+                `写入时间: ${detailLogTime(Date.now())}`,
+                `路径: .omni-memory.json`,
+                `字符: ${memory.compact.length}; compactedThrough=${memory.compactedThrough}; updatedAt=${memory.updatedAt || null}`,
+                `文件字节: ${Buffer.byteLength(body, 'utf8')}; 耗时: ${Date.now() - startedAt}ms`,
+                `触发: ${meta.trigger || '(未标注)'}; 关联 compact: ${meta.ref || '(无)'}`,
+            ], meta.ref);
         }
         catch (error) {
             console.warn('omni-fish: 长期记忆写入失败', error);
+            logDetail('memory-write', '长期记忆落盘失败 .omni-memory.json', [
+                `时间: ${detailLogTime(Date.now())}`,
+                `路径: .omni-memory.json`,
+                `错误: ${String(error?.message ?? error)}`,
+                `触发: ${meta.trigger || '(未标注)'}; 关联 compact: ${meta.ref || '(无)'}`,
+            ], meta.ref);
         }
     };
     /**
      * 跑一次「整体改写」：旧 compact + 本轮变旧的对话 → 新的完整 compact。
      * 成功后写 .omni-memory.json 并推进 compactedThrough；失败保留旧记忆、不抛错。
-     * 用主 agent 的 subagent（label: omni-memory-compact）执行总结，60s 超时。
+     * 用主 agent 的 subagent（label: omni-memory-compact）执行总结，超时/取消绝不覆盖旧记忆。
+     * 每次触发都写详情日志：触发原因、选中的 transcript、旧/新 compact、耗时与结果（含 timeout/canceled）。
      */
-    const runMemoryCompaction = async ({ force = false, sessionId: sid, contextRotation = false, allPending = false, } = {}) => {
+    let compactLogSeq = 0;
+    const COMPACT_TRIGGER_LABELS = {
+        'context-80': '上下文达到 80% 触发（force + rotation）',
+        'session-end': '通话结束触发（/stop 或连接关闭，allPending）',
+        manual: '手动接口 /compact 触发',
+        'pre-start': '新通话开始前收尾上一通（scheduled）',
+        auto: '自动触发',
+    };
+    const runMemoryCompaction = async ({ force = false, sessionId: sid, contextRotation = false, allPending = false, trigger = 'auto', } = {}) => {
+        const startedAt = Date.now();
+        const compactRef = `compact-${++compactLogSeq}`;
+        const triggerLabel = COMPACT_TRIGGER_LABELS[trigger] || String(trigger || 'auto');
+        const oldCompact = memory.compact;
+        const oldThrough = memory.compactedThrough;
+        const sessionLabel = typeof sid === 'string' && sid !== '' ? sid : activeSessionId || '(未绑定)';
+        const baseLines = [
+            `触发时间: ${detailLogTime(startedAt)}`,
+            `触发原因: ${triggerLabel}（trigger=${trigger}; force=${force}; allPending=${allPending}; contextRotation=${contextRotation}）`,
+            `会话: ${sessionLabel}; 世代: #${sessionGen}`,
+            `旧 compact: 长度 ${oldCompact.length}; compactedThrough=${oldThrough}`,
+        ];
+        logDetail('compact', '记忆整理触发', [...baseLines, `关联记录: ${compactRef}`], compactRef);
+        const skip = (reason, extra = []) => {
+            logDetail('compact', `记忆整理跳过（${reason}）`, [
+                ...baseLines,
+                `结果: skipped; 原因: ${reason}`,
+                ...extra,
+                `耗时: ${Date.now() - startedAt}ms`,
+                `关联记录: ${compactRef}`,
+            ], compactRef);
+            return { ok: true, compacted: false, reason };
+        };
         const failContextRequest = () => {
             if (!contextRotation)
                 return;
@@ -835,12 +1083,12 @@ export function apply(ctx, config = {}) {
         };
         if (memoryCompacting) {
             failContextRequest();
-            return { ok: true, compacted: false, reason: 'in-flight' };
+            return skip('in-flight', ['说明: 已有记忆整理在进行中，本次未排队']);
         }
         const now = Date.now();
         if (!force && memoryLastAttemptAt > 0 && now - memoryLastAttemptAt < MEMORY_THROTTLE_MS) {
             failContextRequest();
-            return { ok: true, compacted: false, reason: 'throttled' };
+            return skip('throttled', [`说明: 距上次尝试不足 ${MEMORY_THROTTLE_MS}ms，且本次未 force`]);
         }
         // 80% 上下文触发的 compact 会覆盖整段未压缩对话，随后替换整个上下文；
         // 不再以消息条数决定何时触发。
@@ -848,19 +1096,31 @@ export function apply(ctx, config = {}) {
             compactedThrough: memory.compactedThrough,
             ...(contextRotation || allPending ? { keepRecent: 0, minBatch: 1 } : {}),
         });
+        const selectionLines = (() => {
+            const candidates = selected?.candidates || [];
+            if (candidates.length === 0)
+                return ['选中的 transcript 条目: 0'];
+            const first = candidates[0];
+            const last = candidates[candidates.length - 1];
+            return [
+                `选中的 transcript 条目: ${candidates.length}`,
+                `transcript 时间范围: ${first?.ts ?? 0} .. ${last?.ts ?? 0}（${detailLogTime(Number(first?.ts) || 0)} .. ${detailLogTime(Number(last?.ts) || 0)}）`,
+                `nextThrough=${selected.nextThrough}`,
+            ];
+        })();
         if (selected === null) {
             failContextRequest();
-            return { ok: true, compacted: false, reason: 'not-enough' };
+            return skip('not-enough', ['选中的 transcript 条目: 0（不足最小批次或没有未压缩条目）']);
         }
         const mainAgent = bridge.pickMainAgent(typeof sid === 'string' && sid !== '' ? sid : activeSessionId);
         if (!mainAgent) {
             failContextRequest();
-            return { ok: true, compacted: false, reason: 'no-main-agent' };
+            return skip('no-main-agent', selectionLines);
         }
         const subagents = getSubagents();
         if (!subagents || typeof subagents.startActivation !== 'function') {
             failContextRequest();
-            return { ok: true, compacted: false, reason: 'no-subagents' };
+            return skip('no-subagents', selectionLines);
         }
         memoryCompacting = true;
         memoryLastAttemptAt = now;
@@ -869,6 +1129,8 @@ export function apply(ctx, config = {}) {
         memoryCompactionController = controller;
         let timer = null;
         let timedOut = false;
+        let canceledExternally = false;
+        let abortListener = null;
         try {
             const prompt = buildCompactionPrompt({ previousCompact: memory.compact, entries: selected.candidates });
             const run = await subagents.startActivation({
@@ -879,23 +1141,38 @@ export function apply(ctx, config = {}) {
                 signal: controller.signal,
                 delivery: 'caller',
             });
+            // startActivation 期间若已被 cleanup/外部取消，AbortController 已 aborted，直接按取消收尾。
+            if (controller.signal.aborted) {
+                canceledExternally = true;
+                throw new Error('长期记忆压缩已取消');
+            }
+            const abortPromise = new Promise((_, reject) => {
+                abortListener = () => {
+                    if (timedOut)
+                        return;
+                    canceledExternally = true;
+                    reject(new Error('长期记忆压缩已取消'));
+                };
+                controller.signal.addEventListener('abort', abortListener, { once: true });
+            });
             const timeout = new Promise((_, reject) => {
                 timer = setTimeout(() => {
+                    // 先标记 timedOut，再 abort；abort 监听器据此区分「超时」与「外部取消」。
+                    timedOut = true;
                     try {
                         controller.abort();
                     }
                     catch {
                         /* 忽略 */
                     }
-                    timedOut = true;
                     reject(new Error('长期记忆压缩超时'));
                 }, MEMORY_TIMEOUT_MS);
                 if (typeof timer.unref === 'function')
                     timer.unref();
             });
-            const result = await Promise.race([run.result, timeout]);
-            // 超时/取消后即使迟到拿到部分输出，也不能覆盖旧记忆。
-            if (timedOut || controller.signal.aborted)
+            const result = await Promise.race([run.result, timeout, abortPromise]);
+            // 超时/取消后即使迟到拿到部分输出，也不能覆盖旧记忆，更不能记成成功。
+            if (timedOut || canceledExternally || controller.signal.aborted)
                 throw new Error('长期记忆压缩已取消或超时');
             const text = String(subagentOutputText(result) ?? '').trim();
             if (text === '')
@@ -907,7 +1184,7 @@ export function apply(ctx, config = {}) {
             memory.compactedThrough = Math.max(memory.compactedThrough, selected.nextThrough);
             memory.updatedAt = Date.now();
             memoryCompactionCount += 1;
-            await writeMemoryFile();
+            await writeMemoryFile({ trigger, ref: compactRef });
             try {
                 if (run && typeof run.dispose === 'function')
                     await run.dispose();
@@ -915,6 +1192,7 @@ export function apply(ctx, config = {}) {
             catch {
                 /* 忽略 */
             }
+            let rotated = false;
             if (contextRotation) {
                 // 旧会话的压缩结果只写记忆，不能清理/旋转已经开启的新会话。
                 const stillSameSession = sessionEpoch === contextSessionEpoch;
@@ -925,12 +1203,26 @@ export function apply(ctx, config = {}) {
                     scheduleHistoryWrite();
                     contextCompactionRequested = false;
                     contextCompactionRetryAt = 0;
+                    rotated = true;
                     await rotateContextSession();
                 }
                 else {
                     contextCompactionRequested = false;
                 }
             }
+            logDetail('compact', '记忆整理成功', [
+                ...baseLines,
+                ...selectionLines,
+                `结果: success`,
+                `旧 compact 长度: ${oldCompact.length}; 新 compact 长度: ${text.length}`,
+                `是否旋转上下文: ${rotated}（contextRotation=${contextRotation}; 会话世代未变=${sessionEpoch === contextSessionEpoch}）`,
+                `耗时: ${Date.now() - startedAt}ms`,
+                `旧 compact 完整内容:
+${oldCompact || '(空)'}`,
+                `新 compact 完整内容:
+${text}`,
+                `关联记录: ${compactRef}`,
+            ], compactRef);
             return {
                 ok: true,
                 compacted: true,
@@ -940,13 +1232,42 @@ export function apply(ctx, config = {}) {
             };
         }
         catch (error) {
+            const message = String(error?.message ?? error);
+            const outcome = timedOut
+                ? 'timeout'
+                : canceledExternally || (controller.signal.aborted && !timedOut)
+                    ? 'canceled'
+                    : 'error';
+            const title = outcome === 'timeout'
+                ? '记忆整理超时（未采纳输出）'
+                : outcome === 'canceled'
+                    ? '记忆整理取消（未采纳输出）'
+                    : '记忆整理失败（保留旧记忆）';
+            logDetail('compact', title, [
+                ...baseLines,
+                ...selectionLines,
+                `结果: ${outcome}; 错误: ${message}`,
+                `旧 compact 长度: ${oldCompact.length}; 新 compact: 未写入（失败/超时/取消的输出不采纳，旧记忆保持不变）`,
+                `耗时: ${Date.now() - startedAt}ms`,
+                `旧 compact 完整内容:
+${oldCompact || '(空)'}`,
+                `关联记录: ${compactRef}`,
+            ], compactRef);
             console.warn('omni-fish: 长期记忆压缩失败', error);
             failContextRequest();
-            return { ok: false, compacted: false, error: String(error?.message ?? error) };
+            return { ok: false, compacted: false, error: message };
         }
         finally {
             if (timer !== null)
                 clearTimeout(timer);
+            if (abortListener !== null) {
+                try {
+                    controller.signal.removeEventListener('abort', abortListener);
+                }
+                catch {
+                    /* 忽略 */
+                }
+            }
             if (memoryCompactionController === controller)
                 memoryCompactionController = null;
             memoryCompacting = false;
@@ -965,6 +1286,9 @@ export function apply(ctx, config = {}) {
         const merged = { ...(base ?? {}), ...(next ?? {}) };
         merged.force = (base ?? {}).force === true || (next ?? {}).force === true;
         merged.allPending = (base ?? {}).allPending === true || (next ?? {}).allPending === true;
+        // 合并多次触发时保留最新一次的原因（manual/session-end/context-80 等）。
+        if (typeof (next ?? {}).trigger === 'string')
+            merged.trigger = next.trigger;
         return merged;
     };
     /** 触发后台压缩的入口：延迟 1.5s 合并多次触发。 */
@@ -996,7 +1320,13 @@ export function apply(ctx, config = {}) {
             const scheduled = memoryScheduledOpts;
             memoryScheduledOpts = null;
             if (scheduled !== null) {
-                enqueueMemoryCompaction({ ...scheduled, force: true, allPending: true, contextRotation: false });
+                enqueueMemoryCompaction({
+                    ...scheduled,
+                    force: true,
+                    allPending: true,
+                    contextRotation: false,
+                    trigger: 'pre-start',
+                });
             }
         }
         await memoryCompactionChain;
@@ -1005,7 +1335,7 @@ export function apply(ctx, config = {}) {
     const scheduleSessionEndCompaction = (sid) => {
         if (sid === '')
             return;
-        scheduleMemoryCompaction({ force: true, sessionId: sid, allPending: true });
+        scheduleMemoryCompaction({ force: true, sessionId: sid, allPending: true, trigger: 'session-end' });
     };
     const resetContextTelemetry = (init) => {
         contextTelemetry.source = 'local';
@@ -1043,7 +1373,7 @@ export function apply(ctx, config = {}) {
         if (report.percent < CONTEXT_COMPACT_RATIO * 100)
             return;
         contextCompactionRequested = true;
-        scheduleMemoryCompaction({ sessionId: activeSessionId, force: true, contextRotation: true });
+        scheduleMemoryCompaction({ sessionId: activeSessionId, force: true, contextRotation: true, trigger: 'context-80' });
     };
     const addContextLocal = (tokens) => {
         if (!Number.isFinite(tokens) || tokens <= 0)
@@ -1065,6 +1395,17 @@ export function apply(ctx, config = {}) {
         }
         contextTelemetry.updatedAt = Date.now();
         maybeTriggerContextCompaction();
+    };
+    const logTaskEvent = (title, entry, extra = []) => {
+        logDetail('task', title, [
+            `任务: ${entry?.id ?? '(未知)'}; 类型: ${entry?.kind ?? '(未知)'}; 状态: ${entry?.status ?? '(未知)'}`,
+            `任务时间: startedAt=${entry?.startedAt ?? '-'}; finishedAt=${entry?.finishedAt ?? '-'}; canceledAt=${entry?.canceledAt ?? '-'}`,
+            `任务文本: ${String(entry?.task ?? '')}`,
+            ...(Array.isArray(entry?.amendments) && entry.amendments.length > 0
+                ? [`追加条件 ${entry.amendments.length} 条: ${entry.amendments.join(' | ')}`]
+                : []),
+            ...extra,
+        ], entry?.id);
     };
     const newTaskEntry = (kind, message) => {
         state.taskSeq = (state.taskSeq || 0) + 1;
@@ -1098,6 +1439,7 @@ export function apply(ctx, config = {}) {
             cancelRequest: null,
         };
         state.tasks.push(entry);
+        logTaskEvent('任务创建', entry, [`写入时间: ${detailLogTime(Date.now())}`]);
         if (state.tasks.length > HISTORY_TASK_LIMIT) {
             const removed = state.tasks.splice(0, state.tasks.length - HISTORY_TASK_LIMIT);
             for (const old of removed) {
@@ -1229,6 +1571,7 @@ export function apply(ctx, config = {}) {
         entry.replyReminderKey = '';
         entry.replyReminderCount = 0;
         clearPendingToolCalls(entry);
+        logTaskEvent('任务完成', entry, [`结果字符: ${String(text ?? '').length}`, `结果: ${String(text ?? '')}`]);
     };
     const queueTaskResult = (entry, text, outcome = 'result') => {
         const { item, added } = enqueueOutboxReply(entry, text, { outcome });
@@ -1295,6 +1638,10 @@ export function apply(ctx, config = {}) {
         entry.error = message;
         entry.status = 'error';
         entry.finishedAt = entry.finishedAt || Date.now();
+        logTaskEvent('任务失败', entry, [
+            `错误: ${message}`,
+            `已回执 ${sentIds.length} 个 tool call; 未确认发送 ${failed} 个`,
+        ]);
         if (failed === 0) {
             entry.awaitingReply = false;
             entry.pending = 0;
@@ -1546,6 +1893,7 @@ export function apply(ctx, config = {}) {
             detail = '（已中止子 agent）';
         }
         sendPendingToolResult(entry, `任务 ${entry.id} 已取消。${detail}`);
+        logTaskEvent('任务取消', entry, [`取消请求: ${message}`, `取消详情: ${detail || '(无)'}`]);
         scheduleHistoryWrite();
         return detail;
     };
@@ -1670,6 +2018,7 @@ export function apply(ctx, config = {}) {
                     entry.error = null;
                     entry.progress = '';
                     entry.agentId = mainAgent.id;
+                    logTaskEvent('任务重新派发（无有效等待调用）', entry, [`主 agent: ${mainAgent.id}`]);
                     ensureMainWatch(mainAgent);
                     clearReplyFallback(entry.id);
                     entry.replyReminderKey = '';
@@ -1716,8 +2065,10 @@ export function apply(ctx, config = {}) {
                 toolName: ev.name,
             });
             if (!created) {
-                if (!taskMatchesMessage(entry, message))
+                if (!taskMatchesMessage(entry, message)) {
                     entry.amendments.push(message);
+                    logTaskEvent('任务追加条件', entry, [`追加文本: ${message}`]);
+                }
             }
             // ===== 主任务：登记本次 delegate_task 的 tool call，插话进主 agent；最终答复在
             // turn-stopping 时通过 tool_result 回给本次（以及同一主任务里所有仍挂起的）tool call。 =====
@@ -1735,6 +2086,8 @@ export function apply(ctx, config = {}) {
                     taskId: entry.id,
                     kind: entry.kind,
                 });
+                if (!created)
+                    logTaskEvent('任务运行中（追加条件）', entry, [`主 agent: ${entry.agentId || '(待绑定)'}`]);
                 const mainAgent = bridge.pickMainAgent(activeSessionId);
                 if (!mainAgent)
                     throw new Error('没有可用的主 agent（主窗口会话未开启）');
@@ -1767,6 +2120,8 @@ export function apply(ctx, config = {}) {
                 taskId: entry.id,
                 kind: entry.kind,
             });
+            if (!created)
+                logTaskEvent('任务运行中（追加条件）', entry, [`独立任务 pending: ${entry.pending}`]);
             if (!Array.isArray(entry.pendingToolCalls))
                 entry.pendingToolCalls = [];
             const standaloneCall = { toolCallId: ev.toolCallId, ts: Date.now(), sessionGen, steered: false };
@@ -1924,6 +2279,7 @@ export function apply(ctx, config = {}) {
             clearReplyFallback(entry.id);
             entry.replyReminderKey = '';
             entry.replyReminderCount = 0;
+            logTaskEvent('任务完成', entry, [`结果字符: ${resultBody.length}`, `结果: ${resultBody}`]);
         }
         push({ role: 'agent', text: resultBody, ts: Date.now(), taskId: entry.id });
         scheduleHistoryWrite();
@@ -1980,6 +2336,13 @@ export function apply(ctx, config = {}) {
             state.connected = true;
             state.status = 'listening';
             sessionGen += 1;
+            logDetail('session', 'omni 会话已建立', [
+                `时间: ${detailLogTime(Date.now())}`,
+                `会话: ${activeSessionId || '(未绑定)'}`,
+                `世代: #${sessionGen}`,
+                `最近一次编译日志: ${lastCompileLogRef || '(本次未记录)'}`,
+                `音频单元: ${audioUnits}`,
+            ], activeSessionId || `gen-${sessionGen}`);
             // 旧连接上的 tool call id 已失效；丢掉它们，但保留“任务仍欠 omni 一个回复”的标志，
             // 这样仍 running 的任务不会变成无 pending 的静默状态：后续 turn-stopping/兜底仍会提醒并交付。
             for (const task of state.tasks) {
@@ -2024,16 +2387,29 @@ export function apply(ctx, config = {}) {
             state.connected = false;
             state.status = 'idle';
             state.lastError = ev.message ?? ev.reason ?? '';
+            logDetail('session', 'omni 会话已关闭', [
+                `时间: ${detailLogTime(Date.now())}`,
+                `会话: ${activeSessionId || '(未绑定)'}`,
+                `世代: #${sessionGen}`,
+                `原因: ${ev.reason ?? ev.message ?? '(未提供)'}`,
+                `后续: 触发会话结束记忆整理（异步）`,
+            ], activeSessionId || `gen-${sessionGen}`);
             scheduleSessionEndCompaction(activeSessionId);
         }
         else if (ev.type === 'error') {
             state.connected = false;
             state.status = 'idle';
             state.lastError = ev.message ?? '';
+            logDetail('session', 'omni 会话错误', [
+                `时间: ${detailLogTime(Date.now())}`,
+                `会话: ${activeSessionId || '(未绑定)'}`,
+                `世代: #${sessionGen}`,
+                `错误: ${state.lastError}`,
+            ], activeSessionId || `gen-${sessionGen}`);
             scheduleSessionEndCompaction(activeSessionId);
         }
     };
-    const start = async (opts) => {
+    const start = async (opts, startMeta = {}) => {
         const url = buildUrl(opts);
         if (url === '')
             throw new Error('未配置 MiniCPM-o endpoint');
@@ -2111,7 +2487,30 @@ export function apply(ctx, config = {}) {
         });
         const init = buildInit({ ...opts, ttsPromptAudio });
         resetContextTelemetry(init);
-        await client.connect(init);
+        const compileStartedAt = Date.now();
+        const compileReason = startMeta?.reason === 'rotation' ? 'rotation' : 'initial';
+        const compileReasonLabel = compileReason === 'rotation' ? 'compact 完成后旋转重建上下文' : '开始通话（会话初始化）';
+        const compileInfo = {
+            reason: compileReason,
+            reasonLabel: compileReasonLabel,
+            sessionId: activeSessionId,
+            generation: sessionGen + 1,
+            startedAt: compileStartedAt,
+            hasTtsPromptAudio: typeof ttsPromptAudio === 'string' && ttsPromptAudio !== '',
+        };
+        try {
+            await client.connect(init);
+        }
+        catch (error) {
+            logDetail('compile', '上下文编译/注入失败', describeCompile(init, lastInitCompileMeta, {
+                ...compileInfo,
+                outcome: 'failed',
+                error: String(error?.message ?? error),
+            }), `compile-gen-${compileInfo.generation}`);
+            throw error;
+        }
+        const compileEntry = logDetail('compile', `上下文编译 · ${compileReasonLabel}`, describeCompile(init, lastInitCompileMeta, compileInfo), `compile-gen-${compileInfo.generation}`);
+        lastCompileLogRef = compileEntry.id;
         if (state.connected)
             scheduleOutboxFlush();
     };
@@ -2124,7 +2523,7 @@ export function apply(ctx, config = {}) {
         contextRotationInProgress = true;
         try {
             const base = lastStartOpts !== null && typeof lastStartOpts === 'object' ? lastStartOpts : {};
-            await start({ ...base, sessionId: activeSessionId, video: activeVideo });
+            await start({ ...base, sessionId: activeSessionId, video: activeVideo }, { reason: 'rotation' });
         }
         catch (error) {
             state.connected = false;
@@ -2239,7 +2638,7 @@ export function apply(ctx, config = {}) {
             return;
         if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim() !== '') {
             const text = msg.text.trim();
-            push({ role: 'user', text, ts: Date.now() });
+            push({ role: 'user', text, ts: Date.now() }, { source: 'user-text' });
             client?.sendStandalone(msg.text);
             if (msg.unit === true) {
                 const opts = { force_listen: true };
@@ -2424,6 +2823,42 @@ export function apply(ctx, config = {}) {
     });
     register({
         kind: 'exact',
+        path: '/api/omni-fish/v4/logs',
+        handler: async (req, res) => {
+            const method = String(req?.method ?? 'GET').toUpperCase();
+            if (method !== 'GET' && method !== 'HEAD') {
+                sendJson(res, { ok: false, error: '详情日志只支持 GET' }, 405);
+                return;
+            }
+            let url;
+            try {
+                url = new URL(String(req?.url ?? '/api/omni-fish/v4/logs'), 'http://localhost');
+            }
+            catch {
+                sendJson(res, { ok: false, error: '请求 URL 无法解析' }, 400);
+                return;
+            }
+            const kind = (url.searchParams.get('kind') || '').trim();
+            const limitRaw = Number(url.searchParams.get('limit'));
+            const sinceRaw = url.searchParams.get('since');
+            const query = {};
+            if (kind !== '')
+                query.kind = kind;
+            if (Number.isFinite(limitRaw) && limitRaw > 0)
+                query.limit = Math.floor(limitRaw);
+            if (sinceRaw !== null && sinceRaw !== '')
+                query.since = /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : sinceRaw;
+            const page = detailLogs.list(query);
+            sendJson(res, {
+                ok: true,
+                id: 'omni-fish.detail-logs',
+                generatedAt: Date.now(),
+                ...page,
+            });
+        },
+    });
+    register({
+        kind: 'exact',
         path: '/api/omni-fish/v4/compact',
         handler: async (req, res) => {
             const body = await readJson(req);
@@ -2431,6 +2866,7 @@ export function apply(ctx, config = {}) {
                 force: body.force === true,
                 sessionId: activeSessionId,
                 allPending: true,
+                trigger: 'manual',
             });
             sendJson(res, {
                 ...result,
@@ -2704,6 +3140,17 @@ export function apply(ctx, config = {}) {
                 /* 忽略 */
             }
             historyTimer = null;
+        }
+        if (detailLogTimer !== null) {
+            try {
+                clearTimeout(detailLogTimer);
+            }
+            catch {
+                /* 忽略 */
+            }
+            detailLogTimer = null;
+            // 插件重载前尽快把最新日志落盘；没有产生日志时不写文件。
+            void writeDetailLogFile();
         }
         if (memoryCompactTimer !== null) {
             try {
