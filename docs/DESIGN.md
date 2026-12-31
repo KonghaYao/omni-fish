@@ -17,6 +17,7 @@
 | `src/lib/memory.ts`         | 长期记忆 compact 纯函数：挑选旧对话、拼整体改写 prompt、格式化注入文本                                                               |
 | `src/lib/transcript.ts`     | transcript 合并/去重、工具调用记录与委派消息前缀纯函数                                                                               |
 | `src/lib/tools.ts`          | 训练版 `delegate_task` 工具定义（zh / en）                                                                                           |
+| `src/lib/omni-skill.ts`     | `omni-async-subagents` 常驻 skill 的定义与主 agent 提示文案                                                                          |
 | `src/lib/agent-desktop.ts`  | CUA 桥接：agent-desktop 可执行文件发现、参数校验、命令执行、DSH `agent_desktop` 工具定义与 omni CUA 提示词                           |
 | `src/lib/user-speech.ts`    | 可选用户语音转写：PCM16 能量端点分段、canonical WAV 与 DSH `speechToText` 队列                                                       |
 
@@ -40,6 +41,8 @@
 - `response.spoken.delta`（`text` + `audio`；audio 为 base64），`response.think.delta`。
 
 ## `delegate_task` 与任务模型
+
+- **omni skill**：插件启动时通过 `ctx.skills.register` 注册 `omni-async-subagents`（仅模型可调用），并在每条注入主 agent 的 omni 主任务文本中要求主 agent 先自行检查该 skill。skill 要求执行工作必须以异步、非阻塞的 `subagent` / `subagent_fork` 形态派发，同一轮并发启动多个子任务，主 agent 不调用 `wait_agent` 或轮询阻塞，结果汇总后用 `omni_reply` 回复；独立执行直接走 subagent，不重复注入主 agent 提示。
 
 `tools` 下发给 omni 的工具只有一个 `delegate_task`；训练版工具定义只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`），不再下发 `task_id`。宿主仍兼容旧的 `task_id` 追加和「独立执行」message 约定；同时宿主给 DSH 主 agent 注册了 `omni_reply` 工具（参数 `{ text, task_id? }`），用于把任务结果回复给 omni。
 

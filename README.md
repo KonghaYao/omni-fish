@@ -13,6 +13,7 @@ omni-fish 把实时语音/视频对话前台（MiniCPM-o 5.5）接到你的 Deep
 - **训练版 `delegate_task` 工具面**
   - 与 MiniCPM-o 5.5 训练版一致：`delegate_task` 只有 `message` 一个参数（`required: []`、`additionalProperties: false`、`strict: null`）；发起、追加/收窄条件、换题、取消、催问进度都写在 `message` 里，追加时把新条件并入完整任务。
   - 兼容扩展：旧形态的「`message` 含独立执行」调 subagent、以及 `task_id` 追加仍由宿主兼容处理，但不再出现在训练版工具定义和默认提示词里。
+- **异步 subagent 派发 skill**：插件向 DSH 注册常驻 skill `omni-async-subagents`（模型可调用）。每次把 omni 任务插入主 agent 上下文时，消息里都会提示主 agent 先自行检查这个 skill；skill 要求主 agent 只做协调与验收，执行工作必须通过异步、非阻塞的 `subagent` / `subagent_fork` 并发派发，多个子任务同一轮一起启动，主 agent 不等待/轮询，不把 omni 任务串行阻塞在自己这里。
 - **工具回复结果**：无论默认主任务还是兼容的独立任务，最终答复都通过这次 `delegate_task` 的 `input.tool_result` 返回（末尾带 `[task_id: …]`）。主任务受理后不阻塞 omni（可继续对话）；宿主给 DSH 主 agent 注册了 `omni_reply` 工具，主 agent 完成任务后必须调用它来把结果回复给 omni（omni 看不到主 agent 的普通聊天文本）。同一主任务里挂起的多个 tool call 会各收到一次结果。若 omni 当时未连接（或纯语音会话发不了 standalone），回复会进入持久 MQ（`.omni-outbox.json`），等新会话建立后按入队顺序一次性补发。
 - **可选择声音**：设置页主区域可切换 `refAudioLang`（`zh` / `en` 内置音色）。自定义参考音频 `voiceRef`（16kHz 单声道 PCM16 WAV，作为 `session.init.tts_prompt_audio` 的 `audioRef` 形状 `{source:'base64',format:'wav',data}` 发送）收在设置页的「**高级 · 私有化部署**」折叠区（默认收起）——**音色克隆需要私有化部署的 MiniCPM-o 5.5 实时服务；托管端点 `api.modelbest.cn` 会忽略该字段、仍用默认音色**。`/status.voiceCheck` 会按 `session.created` 回执核对服务端是否采用（`ok` / `replaced` / `unreported`）。
 - **长句朗读**：`session.init.max_spoken_tokens` 默认抬到 **256**（官方默认 24（FC）/ 20（no-FC），长句会被截断成约 24 字）；可用 `config.maxSpokenTokens` 覆盖（上限 4096）。

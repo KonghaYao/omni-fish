@@ -28,6 +28,7 @@ import {
 } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
+import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import {
   AGENT_DESKTOP_TOOL,
   CUA_SYSTEM_PROMPT,
@@ -1936,6 +1937,21 @@ export function apply(ctx: any, config: any = {}) {
       }
     },
   });
+
+  // 为 omni 注册常驻提示 skill：主 agent 每次收到 omni 任务文本会被点名先检查它。
+  if (typeof ctx.get === 'function') {
+    try {
+      const skills = ctx.get('skills');
+      if (skills && typeof skills.register === 'function') {
+        ctx.effect(
+          () => skills.register(OMNI_ASYNC_SUBAGENTS_SKILL),
+          'omni-fish: skill ' + OMNI_ASYNC_SUBAGENTS_SKILL.name,
+        );
+      }
+    } catch (error) {
+      console.warn('omni-fish: 注册 omni skill 失败', error);
+    }
+  }
 
   // 给 DSH 主 agent 注册 omni_reply 工具：任务结果由主 agent 主动调用它回复给 omni。
   if (typeof ctx.tools?.register === 'function') {

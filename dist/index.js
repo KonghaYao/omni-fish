@@ -16,6 +16,7 @@ import { delegateTaskToolFor } from './lib/tools.js';
 import { normalizeMessage, DEDUPE_TRANSCRIPT_ROLES, ASSISTANT_CHUNK_MERGE_GAP_MS, taskMatchesMessage, isDuplicateTranscriptEntry, mergeAssistantTranscriptChunks, toolCallTranscriptText, dedupeTranscriptList, omniStandaloneText, dedupeAmendments, buildUserSpeechContext, } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
+import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import { AGENT_DESKTOP_TOOL, CUA_SYSTEM_PROMPT, isAgentDesktopAvailable, runAgentDesktop, } from './lib/agent-desktop.js';
 import { MEMORY_INJECT_MAX_CHARS, MEMORY_INJECT_MAX_ITEMS, MEMORY_THROTTLE_MS, MEMORY_TIMEOUT_MS, TRANSCRIPT_ROLE_LABELS, buildCompactionPrompt, buildMemorySegment, formatRecentTranscript, selectCompactionCandidates, } from './lib/memory.js';
 /** 等 webServer 就绪后再注册路由（否则 apply 时服务可能尚未提供）。 */
@@ -1919,6 +1920,18 @@ export function apply(ctx, config = {}) {
             }
         },
     });
+    // 为 omni 注册常驻提示 skill：主 agent 每次收到 omni 任务文本会被点名先检查它。
+    if (typeof ctx.get === 'function') {
+        try {
+            const skills = ctx.get('skills');
+            if (skills && typeof skills.register === 'function') {
+                ctx.effect(() => skills.register(OMNI_ASYNC_SUBAGENTS_SKILL), 'omni-fish: skill ' + OMNI_ASYNC_SUBAGENTS_SKILL.name);
+            }
+        }
+        catch (error) {
+            console.warn('omni-fish: 注册 omni skill 失败', error);
+        }
+    }
     // 给 DSH 主 agent 注册 omni_reply 工具：任务结果由主 agent 主动调用它回复给 omni。
     if (typeof ctx.tools?.register === 'function') {
         try {

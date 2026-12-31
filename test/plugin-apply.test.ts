@@ -112,6 +112,8 @@ const createHarness = () => {
   const disposedRoutes: string[] = [];
   const disposedUpgrades: string[] = [];
   const disposedTools: string[] = [];
+  const skills: any[] = [];
+  const disposedSkills: string[] = [];
 
   const ctx: MockCtx = {
     webServer: {
@@ -151,7 +153,17 @@ const createHarness = () => {
         };
       }),
     },
-    get: vi.fn(() => undefined),
+    get: vi.fn((name?: string) => {
+      if (name !== 'skills') return undefined;
+      return {
+        register: vi.fn((skill: any) => {
+          skills.push(skill);
+          return () => {
+            disposedSkills.push(skill.name);
+          };
+        }),
+      };
+    }),
     // Cordis effect：立即执行回调，并把回调返回的函数留作销毁时调用。
     effect: vi.fn((fn: () => unknown, label?: string) => {
       const dispose = fn();
@@ -188,6 +200,8 @@ const createHarness = () => {
     disposedRoutes,
     disposedUpgrades,
     disposedTools,
+    skills,
+    disposedSkills,
     disposeAll,
   };
 };
@@ -209,6 +223,18 @@ afterEach(() => {
 });
 
 describe('apply() 插件装配', () => {
+  it('为 omni 注册异步 subagent skill，并挂到插件生命周期', () => {
+    apply(harness.ctx);
+    expect(harness.skills).toHaveLength(1);
+    const skill = harness.skills[0];
+    expect(skill.name).toBe('omni-async-subagents');
+    expect(skill.content).toContain('subagent 必须异步启动');
+    expect(skill.content).toContain('不能阻塞');
+    expect(skill.content).toContain('高并发');
+    expect(skill.invocation).toEqual({ modelInvocable: true, userInvocable: false });
+    expect(harness.effects.some((e) => e.label === 'omni-fish: skill omni-async-subagents')).toBe(true);
+  });
+
   it('注册 omni_reply 工具（text 必填 + 可选 task_id），并由 effect 管理生命周期', () => {
     apply(harness.ctx);
     // 证明 apply 读 .omni-* 走的是 mock fs（不会读取仓库里的真实数据）。

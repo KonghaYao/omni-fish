@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import { OMNI_SKILL_MENTION } from '../src/lib/omni-skill.js';
 
 /**
  * host 端 delegate_task 事件流回归测试。
@@ -286,7 +287,7 @@ describe('host delegate_task 事件流', () => {
     const first = agent.steer.mock.calls[0][0];
     const second = agent.steer.mock.calls[1][0];
     for (const message of [first, second]) {
-      expect(message.content[0].text).toBe('【omni 委派 · 主任务 main-1】\n查一下今天的天气');
+      expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-1】\n${OMNI_SKILL_MENTION}\n查一下今天的天气`);
       expect(message.source).toMatchObject({
         kind: 'omni',
         form: 'notice',
@@ -350,7 +351,7 @@ describe('host delegate_task 事件流', () => {
     const message = exact.steer.mock.calls[0][0];
     expect(message).toMatchObject({
       role: 'user',
-      content: [{ type: 'text', text: '【omni 委派 · 主任务 main-1】\n检查一下仓库状态' }],
+      content: [{ type: 'text', text: `【omni 委派 · 主任务 main-1】\n${OMNI_SKILL_MENTION}\n检查一下仓库状态` }],
       source: {
         kind: 'omni',
         form: 'notice',

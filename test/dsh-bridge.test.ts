@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDshBridge } from '../src/lib/dsh-bridge.js';
+import { OMNI_SKILL_MENTION } from '../src/lib/omni-skill.js';
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -160,7 +161,7 @@ describe('steerNow message shape', () => {
     expect(message).toEqual({
       id: expect.stringMatching(ID_PATTERN),
       role: 'user',
-      content: [{ type: 'text', text: '【omni 委派 · 主任务 main-3】\nsummarize the repo' }],
+      content: [{ type: 'text', text: `【omni 委派 · 主任务 main-3】\n${OMNI_SKILL_MENTION}\nsummarize the repo` }],
       source: {
         kind: 'omni',
         form: 'notice',
@@ -189,7 +190,7 @@ describe('steerNow message shape', () => {
     });
 
     const plain = agent.steer.mock.calls[1][0];
-    expect(plain.content[0].text).toBe('【omni 委派 · 主任务】\nplain task');
+    expect(plain.content[0].text).toBe(`【omni 委派 · 主任务】\n${OMNI_SKILL_MENTION}\nplain task`);
     expect(plain.source).toMatchObject({
       kind: 'omni',
       form: 'notice',
@@ -208,7 +209,7 @@ describe('steerNow message shape', () => {
     bridge.steerNow(agent, 'hello\n\n  world\t!', { taskId: 'main-4' });
 
     const message = agent.steer.mock.calls[0][0];
-    expect(message.content[0].text).toBe('【omni 委派 · 主任务 main-4】\nhello\n\n  world\t!');
+    expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-4】\n${OMNI_SKILL_MENTION}\nhello\n\n  world\t!`);
     expect(message.source.summary).toBe('主任务 main-4：hello world !');
   });
 
@@ -242,7 +243,7 @@ describe('steerNow message shape', () => {
 
     expect(agent.followup).toHaveBeenCalledTimes(1);
     const message = agent.followup.mock.calls[0][0];
-    expect(message.content[0].text).toBe('【omni 委派 · 主任务 main-7】\nfallback task');
+    expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-7】\n${OMNI_SKILL_MENTION}\nfallback task`);
     expect(message.source).toMatchObject({ kind: 'omni', form: 'notice', taskId: 'main-7' });
   });
 
@@ -274,7 +275,7 @@ describe('run', () => {
     expect(agent.followup).toHaveBeenCalledTimes(1);
     expect(agent.whenIdle).toHaveBeenCalledTimes(1);
     const message = agent.followup.mock.calls[0][0];
-    expect(message.content[0].text).toBe('【omni 委派 · 主任务 main-5】\nsummarize the repo');
+    expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-5】\n${OMNI_SKILL_MENTION}\nsummarize the repo`);
     expect(message.source).toMatchObject({
       kind: 'omni',
       form: 'notice',
@@ -378,7 +379,7 @@ describe('steer', () => {
     expect(agent.steer).toHaveBeenCalledTimes(1);
     expect(agent.followup).not.toHaveBeenCalled();
     const message = agent.steer.mock.calls[0][0];
-    expect(message.content[0].text).toBe('【omni 委派 · 主任务 main-2】\nfollow up');
+    expect(message.content[0].text).toBe(`【omni 委派 · 主任务 main-2】\n${OMNI_SKILL_MENTION}\nfollow up`);
     expect(message.source).toMatchObject({ kind: 'omni', form: 'notice', taskId: 'main-2' });
 
     emitChunk(agent, 'steered result');
@@ -393,7 +394,7 @@ describe('steer', () => {
     const pending = bridgeFor(agent).steer('fallback task');
     expect(agent.followup).toHaveBeenCalledTimes(1);
     const message = agent.followup.mock.calls[0][0];
-    expect(message.content[0].text).toBe('【omni 委派 · 主任务】\nfallback task');
+    expect(message.content[0].text).toBe(`【omni 委派 · 主任务】\n${OMNI_SKILL_MENTION}\nfallback task`);
 
     emitChunk(agent, 'ok');
     idle.resolve();

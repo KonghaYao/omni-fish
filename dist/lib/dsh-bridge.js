@@ -10,6 +10,7 @@
  * UserMessage 需要稳定 id（followup / steer 会用 message.id 去重/定位）。
  */
 import { randomUUID } from 'node:crypto';
+import { OMNI_SKILL_MENTION } from './omni-skill.js';
 export function createDshBridge(ctx) {
     const pickMainAgent = (sessionId) => {
         const agents = ctx.agents;
@@ -64,7 +65,8 @@ export function createDshBridge(ctx) {
     const delegationLabel = (mode) => (mode === 'standalone' ? '独立执行' : '主任务');
     const userMessage = (text, { taskId, mode = 'main' } = {}) => {
         const who = taskId ? `${delegationLabel(mode)} ${taskId}` : delegationLabel(mode);
-        const visible = `【omni 委派 · ${who}】\n${text}`;
+        const instruction = mode === 'standalone' ? '' : `${OMNI_SKILL_MENTION}\n`;
+        const visible = `【omni 委派 · ${who}】\n${instruction}${text}`;
         const source = {
             kind: OMNI_SOURCE_KIND,
             form: 'notice',
