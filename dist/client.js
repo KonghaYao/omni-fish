@@ -40,6 +40,18 @@ window.__ModuleLoader__.load({
             error: 'var(--dsw-alias-state-error-primary,#d23f3f)',
             gradient: 'linear-gradient(135deg,#3b82f6,#2563eb 52%,#1d4ed8)',
         };
+        const formatTaskDuration = (value) => {
+            const total = Math.max(0, Math.round(Number(value) || 0));
+            if (total < 60)
+                return total + 's';
+            const minutes = Math.floor(total / 60);
+            const seconds = total % 60;
+            if (minutes < 60)
+                return seconds === 0 ? minutes + 'm' : minutes + 'm ' + seconds + 's';
+            const hours = Math.floor(minutes / 60);
+            const remMinutes = minutes % 60;
+            return remMinutes === 0 ? hours + 'h' : hours + 'h ' + remMinutes + 'm';
+        };
         const ROLE_LABELS = {
             user: '用户',
             task: 'omni 委派任务',
@@ -403,45 +415,28 @@ window.__ModuleLoader__.load({
 /* ---------- transcript ---------- */
 .ofish-list {
   flex: 1; min-height: 0; width: 100%; overflow-y: auto;
-  padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  padding: 6px 14px 16px; display: flex; flex-direction: column; gap: 11px;
 }
 .ofish-msg {
-  padding: 10px 12px; border-radius: 14px;
-  border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
-  background: var(--dsw-alias-bg-layer-1,#fff);
-  display: flex; flex-direction: column; gap: 4px;
-  box-shadow: 0 1px 2px rgba(31,35,41,.03);
+  --ofish-msg-accent: var(--dsw-alias-border-l2,rgba(31,35,41,.2));
+  padding: 0 0 0 10px;
+  border: 0; border-left: 2px solid var(--ofish-msg-accent); border-radius: 0;
+  background: transparent; box-shadow: none;
+  display: flex; flex-direction: column; gap: 2px;
 }
-.ofish-msg--assistant {
-  background: linear-gradient(135deg, rgba(37,99,235,.12), rgba(29,78,216,.05)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(37,99,235,.20);
-}
-.ofish-msg--task {
-  background: linear-gradient(135deg, rgba(37,99,235,.08), rgba(37,99,235,.02)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(37,99,235,.20);
-}
-.ofish-msg--user {
-  background: var(--dsw-alias-bg-layer-2,#f5f6fa);
-}
-.ofish-msg--agent {
-  background: linear-gradient(135deg, rgba(63,111,216,.10), rgba(63,111,216,.03)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(63,111,216,.20);
-}
-.ofish-msg--tool {
-  background: linear-gradient(135deg, rgba(15,118,110,.10), rgba(15,118,110,.03)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(15,118,110,.22);
-}
-.ofish-msg--error {
-  background: linear-gradient(135deg, rgba(210,63,63,.10), rgba(210,63,63,.03)), var(--dsw-alias-bg-layer-1,#fff);
-  border-color: rgba(210,63,63,.24);
-}
+.ofish-msg--assistant { --ofish-msg-accent: #2563eb; }
+.ofish-msg--task { --ofish-msg-accent: #2563eb; }
+.ofish-msg--user { --ofish-msg-accent: #9ca3af; }
+.ofish-msg--agent { --ofish-msg-accent: #3f6fd8; }
+.ofish-msg--tool { --ofish-msg-accent: #0f766e; }
+.ofish-msg--error { --ofish-msg-accent: var(--dsw-alias-state-error-primary,#d23f3f); }
 .ofish-msg-role {
   display: flex; align-items: center; gap: 5px;
-  font-size: 10.5px; font-weight: 650; letter-spacing: .2px; line-height: 1.4;
+  font-size: 10px; font-weight: 650; letter-spacing: .25px; line-height: 1.4;
 }
-.ofish-msg-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.ofish-msg-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
 .ofish-msg-text {
-  font-size: 12.5px; line-height: 1.55; white-space: pre-wrap;
+  font-size: 12.5px; line-height: 1.6; white-space: pre-wrap;
   word-break: break-word; color: var(--dsw-alias-label-primary,#1f2329);
 }
 
@@ -464,42 +459,70 @@ window.__ModuleLoader__.load({
 
 /* ---------- 任务列表 ---------- */
 .ofish-tasks {
-  flex-shrink: 0; max-height: 28%; overflow-y: auto;
-  margin: 0 12px 6px; padding: 8px 10px; border-radius: 12px;
+  flex-shrink: 0; max-height: min(32vh, 280px); overflow-y: auto;
+  margin: 0 12px 8px; padding: 10px 12px 6px; border-radius: 14px;
   border: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.12));
   background: var(--dsw-alias-bg-layer-2,#f5f6fa);
 }
-.ofish-tasks-title {
-  font-size: 11px; font-weight: 650; color: var(--dsw-alias-label-secondary,#6b7280);
-  margin-bottom: 6px;
+.ofish-tasks-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 2px;
 }
-.ofish-tasks-list { display: flex; flex-direction: column; gap: 6px; }
-.ofish-task { display: flex; flex-direction: column; gap: 2px; }
-.ofish-task-head { display: flex; align-items: flex-start; gap: 6px; }
+.ofish-tasks-heading { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.ofish-tasks-title {
+  font-size: 11px; font-weight: 700; letter-spacing: .2px;
+  color: var(--dsw-alias-label-primary,#1f2329); white-space: nowrap;
+}
+.ofish-tasks-count {
+  font-size: 10px; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ofish-tasks-toggle {
+  flex-shrink: 0; padding: 2px 0; border: 0; background: transparent;
+  font-size: 10px; font-weight: 600; color: var(--ofish-accent,#2563eb); cursor: pointer;
+}
+.ofish-tasks-toggle:hover { text-decoration: underline; }
+.ofish-tasks-list { display: flex; flex-direction: column; }
+.ofish-task {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 0; border-top: 1px solid var(--dsw-alias-border-l1,rgba(31,35,41,.10));
+}
+.ofish-tasks-list > .ofish-task:first-child { border-top: 0; }
+.ofish-task.is-running { background: linear-gradient(90deg, rgba(37,99,235,.05), transparent 62%); }
 .ofish-task-dot {
-  width: 6px; height: 6px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
+  width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex-shrink: 0;
   background: var(--dsw-alias-label-secondary,#6b7280);
 }
-.ofish-task-kind {
-  flex-shrink: 0; font-size: 10px; line-height: 1.5; padding: 0 5px; border-radius: 6px;
-  color: var(--dsw-alias-label-secondary,#6b7280);
-  background: var(--dsw-alias-border-l1,rgba(31,35,41,.08));
-}
-.ofish-task.is-running .ofish-task-dot { background: var(--ofish-accent,#2563eb); }
+.ofish-task.is-running .ofish-task-dot { background: var(--ofish-accent,#2563eb); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
 .ofish-task.is-done .ofish-task-dot { background: var(--dsw-alias-state-success-primary,#2f9e44); }
 .ofish-task.is-error .ofish-task-dot { background: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .ofish-task-title {
-  flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.45;
-  color: var(--dsw-alias-label-primary,#1f2329); word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-primary,#1f2329);
+  word-break: break-word;
 }
-.ofish-task-state {
-  flex-shrink: 0; font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
-  white-space: nowrap;
+.ofish-task-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px;
+  font-size: 10px; line-height: 1.4; color: var(--dsw-alias-label-secondary,#6b7280);
+}
+.ofish-task-kind {
+  flex-shrink: 0; padding: 0 5px; border-radius: 5px; font-size: 9.5px; line-height: 1.55;
+  background: var(--dsw-alias-border-l1,rgba(31,35,41,.08));
+}
+.ofish-task-state { font-weight: 650; color: var(--dsw-alias-label-secondary,#6b7280); white-space: nowrap; }
+.ofish-task.is-running .ofish-task-state { color: var(--ofish-accent,#2563eb); }
+.ofish-task.is-error .ofish-task-state { color: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ofish-task-amend {
+  padding: 0 5px; border-radius: 5px; font-size: 9.5px; line-height: 1.55;
+  color: var(--ofish-accent,#2563eb); background: rgba(37,99,235,.08); white-space: nowrap;
 }
 .ofish-task-progress {
-  font-size: 10.5px; color: var(--dsw-alias-label-secondary,#6b7280);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 12px;
+  font-size: 10px; line-height: 1.45; color: var(--dsw-alias-label-secondary,#6b7280);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.ofish-task-progress.is-error { color: var(--dsw-alias-state-error-primary,#d23f3f); }
 
 /* ---------- 底部通话栏 ---------- */
 .ofish-bottom {
@@ -2069,6 +2092,7 @@ void main() {
             // 首次进入没有浮窗偏好：直接展开并显示设置页，先完成服务连接；已有用户维持原默认收起态。
             const [collapsed, setCollapsed] = useState(firstRun ? false : initialPrefs.collapsed !== false);
             const [messagesOpen, setMessagesOpen] = useState(false);
+            const [tasksExpanded, setTasksExpanded] = useState(false);
             const [settingsOpen, setSettingsOpen] = useState(firstRun);
             const [position, setPosition] = useState(() => {
                 if (typeof initialPrefs.right === 'number' &&
@@ -3295,31 +3319,34 @@ void main() {
                     .finally(() => setSavingKey(false));
             };
             const tasks = Array.isArray(status.tasks) ? status.tasks : [];
+            const orderedTasks = tasks.slice().reverse();
+            const runningTasks = orderedTasks.filter((t) => t && t.status === 'running');
+            const finishedTasks = orderedTasks.filter((t) => t && t.status !== 'running');
+            const shownFinished = tasksExpanded ? finishedTasks : finishedTasks.slice(0, 3);
+            const hasMoreFinished = finishedTasks.length > 3;
+            const renderTask = (t, index) => {
+                const running = t && t.status === 'running';
+                const elapsed = Math.max(0, Math.round(((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000));
+                const stateLabel = running ? '进行中' : t.status === 'error' ? '失败' : '已完成';
+                const kindLabel = t.kind === 'standalone' ? '独立' : '主任务';
+                const title = String(t.task || '未命名任务');
+                return h('div', {
+                    key: t.id || index,
+                    className: 'ofish-task' + (running ? ' is-running' : t.status === 'error' ? ' is-error' : ' is-done'),
+                    title,
+                }, h('span', { className: 'ofish-task-dot' }), h('div', { className: 'ofish-task-body' }, h('div', { className: 'ofish-task-title' }, title), h('div', { className: 'ofish-task-meta' }, h('span', { className: 'ofish-task-kind' }, kindLabel), h('span', { className: 'ofish-task-state' }, stateLabel), h('span', { className: 'ofish-task-time' }, formatTaskDuration(elapsed)), t.amendments > 0 ? h('span', { className: 'ofish-task-amend' }, '追加 ' + t.amendments) : null), running && t.progress ? h('div', { className: 'ofish-task-progress' }, String(t.progress)) : null, t.status === 'error' && t.error
+                    ? h('div', { className: 'ofish-task-progress is-error' }, String(t.error))
+                    : null));
+            };
             const taskList = tasks.length > 0
-                ? h('div', { className: 'ofish-tasks' }, h('div', { className: 'ofish-tasks-title' }, '任务列表（' +
-                    tasks.filter((t) => t && t.status === 'running').length +
-                    ' 进行中 / ' +
-                    tasks.length +
-                    '）'), h('div', { className: 'ofish-tasks-list' }, tasks
-                    .slice(-6)
-                    .reverse()
-                    .map((t, i) => {
-                    const running = t.status === 'running';
-                    const elapsed = Math.max(0, Math.round(((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000));
-                    const stateLabel = running
-                        ? '执行中' + (t.step ? ' · 第 ' + t.step + ' 步' : '')
-                        : t.status === 'error'
-                            ? '失败'
-                            : '已完成';
-                    const kindLabel = t.kind === 'standalone' ? '独立' : '主';
-                    const amendLabel = t.amendments > 0 ? ' · 追加' + t.amendments : '';
-                    return h('div', {
-                        key: t.id || i,
-                        className: 'ofish-task' + (running ? ' is-running' : t.status === 'error' ? ' is-error' : ' is-done'),
-                    }, h('div', { className: 'ofish-task-head' }, h('span', { className: 'ofish-task-dot' }), h('span', { className: 'ofish-task-kind' }, kindLabel), h('span', { className: 'ofish-task-title' }, String(t.task || '').slice(0, 120)), h('span', { className: 'ofish-task-state' }, stateLabel + ' · ' + elapsed + 's' + amendLabel)), running && t.progress ? h('div', { className: 'ofish-task-progress' }, String(t.progress)) : null, t.status === 'error' && t.error
-                        ? h('div', { className: 'ofish-task-progress' }, String(t.error))
-                        : null);
-                })))
+                ? h('div', { className: 'ofish-tasks' }, h('div', { className: 'ofish-tasks-head' }, h('div', { className: 'ofish-tasks-heading' }, h('span', { className: 'ofish-tasks-title' }, '后台任务'), h('span', { className: 'ofish-tasks-count' }, (runningTasks.length > 0 ? runningTasks.length + ' 进行中 · ' : '') + '共 ' + tasks.length)), hasMoreFinished
+                    ? h('button', {
+                        type: 'button',
+                        className: 'ofish-tasks-toggle',
+                        'aria-expanded': tasksExpanded,
+                        onClick: () => setTasksExpanded((v) => !v),
+                    }, tasksExpanded ? '收起' : '展开全部')
+                    : null), h('div', { className: 'ofish-tasks-list' }, runningTasks.map(renderTask), shownFinished.map(renderTask)))
                 : null;
             const transcript = Array.isArray(status.transcript) ? status.transcript : [];
             const connected = !!status.connected;

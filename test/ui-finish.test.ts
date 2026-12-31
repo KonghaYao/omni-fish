@@ -658,3 +658,20 @@ describe('圆球右下角不再有额外关闭 X', () => {
     expect(text).not.toContain("title: '关闭浮窗（不结束通话）'");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 10. 消息详情：紧凑任务列表与 transcript 时间线重构。
+// ---------------------------------------------------------------------------
+
+describe('消息详情 UI 重构', () => {
+  it('uses a compact collapsible task list and flat transcript timeline', () => {
+    const text = sourceFile.text;
+    expect(text).toContain('后台任务');
+    expect(text).toContain('.ofish-tasks-head');
+    expect(text).toContain('.ofish-task-body');
+    expect(text).toContain('const [tasksExpanded, setTasksExpanded] = useState(false);');
+    expect(text).toContain('shownFinished');
+    expect(text).toContain('展开全部');
+    expect(text).toContain('formatTaskDuration');
+  });
+});
