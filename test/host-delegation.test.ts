@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { OMNI_SKILL_MENTION } from '../src/lib/omni-skill.js';
 
@@ -36,6 +37,7 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 const clientRegistry = vi.hoisted(() => ({ instances: [] as any[] }));
+const wsUpgradeRegistry = vi.hoisted(() => ({ socket: null as any }));
 const missingFile = () => {
   throw Object.assign(new Error('ENOENT: mocked test fs'), { code: 'ENOENT' });
 };
@@ -54,6 +56,7 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
     closed = false;
     toolResults: Array<{ toolCallId: string; content: string }> = [];
     standalones: string[] = [];
+    audioAppends: Array<{ audio: string; opts: any }> = [];
 
     constructor(options: any = {}) {
       this.options = options;
@@ -82,10 +85,22 @@ vi.mock('../src/lib/minicpm-client.js', async (importOriginal) => {
 
     send() {}
 
-    appendAudio() {}
+    appendAudio(audio: string, opts: any = {}) {
+      this.audioAppends.push({ audio, opts });
+    }
   }
 
-  return { ...actual, MiniCpmClient: FakeMiniCpmClient };
+  /** 音频 WebSocket 升级只接到测试提供的假 socket，不创建真实服务器。 */
+  const loadWsModule = async () => ({
+    WebSocketServer: class {
+      handleUpgrade(_req: any, _socket: any, _head: any, callback: (socket: any) => void) {
+        callback(wsUpgradeRegistry.socket);
+      }
+      close() {}
+    },
+  });
+
+  return { ...actual, MiniCpmClient: FakeMiniCpmClient, loadWsModule };
 });
 
 import { apply } from '../src/index.js';
@@ -97,19 +112,48 @@ type RouteRecord = {
   resource?: () => Promise<Response>;
 };
 
+type UpgradeRecord = {
+  path: string;
+  handler: (req: any, socket: any, head: any) => void;
+};
+
 type MockAgent = {
   id: string;
+  status: 'idle' | 'running';
   ctx: { on: (event: string, handler: (payload: any) => void) => () => void };
   steer: ReturnType<typeof vi.fn>;
   followup: ReturnType<typeof vi.fn>;
   whenIdle: ReturnType<typeof vi.fn>;
+  cancel: ReturnType<typeof vi.fn>;
+  inbox: {
+    nextStep: any[];
+    nextTurn: any[];
+    remove: ReturnType<typeof vi.fn>;
+  };
   listenerCount: (event: string) => number;
 };
 
 const createAgent = (id: string): MockAgent => {
   const handlers = new Map<string, Set<(payload: any) => void>>();
+  const inbox = {
+    nextStep: [] as any[],
+    nextTurn: [] as any[],
+    remove: vi.fn((messageId: string) => {
+      for (const list of [inbox.nextStep, inbox.nextTurn]) {
+        const index = list.findIndex((message) => message?.id === messageId);
+        if (index >= 0) {
+          list.splice(index, 1);
+          return true;
+        }
+      }
+      return false;
+    }),
+  };
   return {
     id,
+    status: 'running',
+    cancel: vi.fn(),
+    inbox,
     ctx: {
       on(event: string, handler: (payload: any) => void) {
         let set = handlers.get(event);
@@ -150,6 +194,7 @@ type Harness = ReturnType<typeof createHarness>;
 
 const createHarness = () => {
   const routes: RouteRecord[] = [];
+  const upgrades: UpgradeRecord[] = [];
   const effects: Array<{ label?: unknown; dispose?: unknown }> = [];
   const listeners: Array<{ event: string; handler?: unknown }> = [];
 
@@ -167,7 +212,10 @@ const createHarness = () => {
         routes.push(route);
         return () => {};
       }),
-      registerUpgrade: vi.fn(() => () => {}),
+      registerUpgrade: vi.fn((route: UpgradeRecord) => {
+        upgrades.push(route);
+        return () => {};
+      }),
     },
     webApp: { getAdvertisedUrl: () => 'http://127.0.0.1:1/' },
     connection: {
@@ -205,7 +253,7 @@ const createHarness = () => {
     }
   };
 
-  return { ctx, agents, routes, effects, listeners, disposeAll };
+  return { ctx, agents, routes, upgrades, effects, listeners, disposeAll };
 };
 
 let harness: Harness;
@@ -218,6 +266,7 @@ beforeEach(() => {
   fsMock.writeFile.mockClear();
   fsMock.rename.mockClear();
   clientRegistry.instances.length = 0;
+  wsUpgradeRegistry.socket = null;
   harness = createHarness();
   // 真实 apply() 只读取本地状态文件（已 mock），endpoint 只为通过 start 的 URL 校验。
   apply(harness.ctx, { endpoint: 'wss://example.invalid/realtime' });
@@ -251,6 +300,34 @@ const statusOf = async () => {
     transcript: Array<Record<string, any>>;
     tasks: Array<Record<string, any>>;
   };
+};
+
+class FakeAudioSocket extends EventEmitter {
+  readyState = 1;
+  sent: any[] = [];
+
+  send(data: any) {
+    this.sent.push(data);
+  }
+
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit('close');
+  }
+}
+
+/** 通过插件注册的 upgrade 路由打开假音频 WebSocket（loadWsModule 已替换为假服务器）。 */
+const openAudioSocket = async () => {
+  const route = harness.upgrades.find((item) => item.path === '/api/omni-fish/v4/audio');
+  expect(route?.handler).toBeDefined();
+  const socket = new FakeAudioSocket();
+  wsUpgradeRegistry.socket = socket;
+  route!.handler({}, {}, Buffer.alloc(0));
+  await vi.waitFor(() => {
+    expect(socket.listenerCount('message')).toBe(1);
+  });
+  return socket;
 };
 
 const delegateEvent = (toolCallId: string, message: string) => ({
@@ -543,6 +620,247 @@ describe('host delegate_task 事件流', () => {
     const delivery = exact.steer.mock.calls[0][0].content[0].text;
     expect(delivery).toContain('提醒我明天七点开会');
     expect(delivery).not.toContain('【用户原话（ASR，仅供核对）】');
+  });
+});
+
+describe('host 取消已派发任务', () => {
+  it('取消运行中的主任务（最近任务）：不追加、不 steer，标记 canceled 并回执挂起调用', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '检查一下屏幕');
+    const dispatched = exact.steer.mock.calls[0][0];
+    // 模拟这条委派消息仍在 inbox 等待被主 agent 消费。
+    exact.inbox.nextStep.push(dispatched);
+    await emitDelegate(client, 'call-cancel', '取消刚才的任务');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(2));
+
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({
+      id: 'main-1',
+      kind: 'main',
+      status: 'canceled',
+      amendments: 0,
+      pendingToolCalls: 0,
+      cancelRequest: '取消刚才的任务',
+    });
+    expect(exact.steer).toHaveBeenCalledTimes(1);
+    expect(exact.steer.mock.calls[0][0].content[0].text).toContain('检查一下屏幕');
+    expect(exact.steer.mock.calls[0][0].content[0].text).not.toContain('取消');
+    expect(exact.cancel).toHaveBeenCalledTimes(1);
+    expect(exact.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: true });
+    expect(exact.inbox.nextStep).toEqual([]);
+    expect(exact.inbox.remove).toHaveBeenCalledWith(dispatched.id);
+    expect(client.toolResults).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolCallId: 'call-1', content: expect.stringContaining('已取消') }),
+        expect.objectContaining({ toolCallId: 'call-cancel', content: expect.stringContaining('已取消任务 main-1') }),
+      ]),
+    );
+    expect(status.transcript.filter((row) => row.role === 'task')).toHaveLength(1);
+    expect(status.transcript.filter((row) => row.role === 'tool')).toHaveLength(2);
+  });
+
+  it('按 id 取消且重复取消幂等：取消 API 只调用一次', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '整理会议纪要');
+    await emitDelegate(client, 'call-cancel-1', '取消 main-1');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(2));
+    await emitDelegate(client, 'call-cancel-2', '取消 main-1');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(3));
+
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({ id: 'main-1', status: 'canceled', amendments: 0 });
+    expect(exact.cancel).toHaveBeenCalledTimes(1);
+    expect(exact.steer).toHaveBeenCalledTimes(1);
+    expect(client.toolResults).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolCallId: 'call-cancel-1', content: expect.stringContaining('已取消任务 main-1') }),
+        expect.objectContaining({ toolCallId: 'call-cancel-2', content: expect.stringContaining('已经取消') }),
+      ]),
+    );
+  });
+
+  it('取消运行中的独立任务（按描述）：abort/dispose，挂起调用收到取消结果，迟到结果不覆盖', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    let releaseResult: (value: any) => void = () => {};
+    let signal: AbortSignal | undefined;
+    const dispose = vi.fn(async () => {});
+    const subagents = {
+      getProvider: (name: string) => (name === 'spawn' ? {} : undefined),
+      startActivation: vi.fn(async (options: any) => {
+        signal = options.signal;
+        return {
+          childId: 'child-1',
+          name: 'child',
+          result: new Promise((resolve) => {
+            releaseResult = resolve;
+          }),
+          dispose,
+        };
+      }),
+    };
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '独立执行：安排会议');
+    await vi.waitFor(() => expect(subagents.startActivation).toHaveBeenCalledTimes(1));
+    await emitDelegate(client, 'call-cancel', '取消正在安排会议的任务');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(2));
+
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({ id: 'task-1', kind: 'standalone', status: 'canceled' });
+    expect(status.tasks[0].amendments).toBe(0);
+    expect(signal?.aborted).toBe(true);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(subagents.startActivation).toHaveBeenCalledTimes(1);
+    expect(client.toolResults).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolCallId: 'call-1', content: expect.stringContaining('已取消') }),
+        expect.objectContaining({ toolCallId: 'call-cancel', content: expect.stringContaining('已取消任务 task-1') }),
+      ]),
+    );
+
+    // 子 agent 迟到的结果不能把 canceled 覆盖回 done，也不能追加一条结果回执。
+    releaseResult({ output: [{ type: 'text', text: '迟到结果' }], stopReason: 'completed' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const after = await statusOf();
+    expect(after.tasks[0].status).toBe('canceled');
+    expect(client.toolResults).toHaveLength(2);
+  });
+
+  it('多个运行任务时取消「当前任务」要求澄清，不误取消也不创建新任务', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const result = new Promise(() => {});
+    const dispose = vi.fn(async () => {});
+    let seq = 0;
+    const subagents = {
+      getProvider: (name: string) => (name === 'spawn' ? {} : undefined),
+      startActivation: vi.fn(async () => {
+        seq += 1;
+        return { childId: `child-${seq}`, name: `child-${seq}`, result, dispose };
+      }),
+    };
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '独立执行：安排会议');
+    await emitDelegate(client, 'call-2', '独立执行：整理纪要');
+    await vi.waitFor(async () => {
+      expect((await statusOf()).tasks).toHaveLength(2);
+    });
+    await emitDelegate(client, 'call-cancel', '停止当前任务');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(1));
+
+    const status = await statusOf();
+    expect(status.tasks.map((task) => task.status)).toEqual(['running', 'running']);
+    expect(client.toolResults[0].content).toContain('无法确定要取消哪个任务');
+    expect(dispose).not.toHaveBeenCalled();
+    expect(subagents.startActivation).toHaveBeenCalledTimes(2);
+  });
+
+  it('无目标任务不创建任务；已结束任务取消返回已结束', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-none', '取消刚才的任务');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(1));
+    expect(client.toolResults[0].content).toContain('没有已派发的任务');
+    expect((await statusOf()).tasks).toHaveLength(0);
+    expect(exact.steer).not.toHaveBeenCalled();
+
+    const subagents = {
+      getProvider: (name: string) => (name === 'spawn' ? {} : undefined),
+      startActivation: vi.fn(async () => ({
+        childId: 'child-1',
+        name: 'child',
+        result: Promise.resolve({ output: [{ type: 'text', text: '完成' }], stopReason: 'completed' }),
+        dispose: vi.fn(async () => {}),
+      })),
+    };
+    harness.ctx.get.mockImplementation((name: string) => (name === 'subagents' ? subagents : undefined));
+    await emitDelegate(client, 'call-1', '独立执行：安排会议');
+    await vi.waitFor(async () => {
+      expect((await statusOf()).tasks[0]?.status).toBe('done');
+    });
+    await emitDelegate(client, 'call-done', '取消刚才的任务');
+    await vi.waitFor(() => expect(client.toolResults).toHaveLength(3));
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0].status).toBe('done');
+    expect(client.toolResults[2].content).toContain('已结束');
+    expect(subagents.startActivation).toHaveBeenCalledTimes(1);
+  });
+
+  it('「取消会议」「取消订阅」不误判为本地任务取消，仍按普通任务/追加处理', async () => {
+    const exact = createAgent('session-agent');
+    harness.agents.get.mockImplementation((id: string) => (id === 'session-agent' ? exact : undefined));
+    const client = await startSession({ sessionId: 'session-agent' });
+
+    await emitDelegate(client, 'call-1', '取消会议');
+    expect(exact.steer).toHaveBeenCalledTimes(1);
+    expect(exact.steer.mock.calls[0][0].content[0].text).toContain('取消会议');
+    await emitDelegate(client, 'call-2', '取消订阅');
+    expect(exact.steer).toHaveBeenCalledTimes(2);
+    expect(exact.steer.mock.calls[1][0].content[0].text).toContain('取消订阅');
+
+    const status = await statusOf();
+    expect(status.tasks).toHaveLength(1);
+    expect(status.tasks[0]).toMatchObject({ id: 'main-1', status: 'running', amendments: 1 });
+    expect(exact.cancel).not.toHaveBeenCalled();
+  });
+});
+
+describe('音频 WebSocket 的 mute 控制（闭上耳朵）', () => {
+  const AUDIO_UNIT_BYTES = 16000 * 2;
+
+  it('收到静音控制后清空未满 1 秒 buffer，忽略静音期间二进制音频，解除后恢复', async () => {
+    const client = await startSession();
+    const socket = await openAudioSocket();
+
+    // 先攒半秒音频，再静音：这半秒必须被清掉。
+    socket.emit('message', Buffer.alloc(AUDIO_UNIT_BYTES / 2, 1), true);
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'mute', muted: true })), false);
+    // 静音期间即使收满 1 秒也不应发给 MiniCPM。
+    socket.emit('message', Buffer.alloc(AUDIO_UNIT_BYTES, 1), true);
+    expect(client.audioAppends).toHaveLength(0);
+
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'mute', muted: false })), false);
+    // 恢复后的半秒不能与静音前的半秒拼成一个 unit。
+    socket.emit('message', Buffer.alloc(AUDIO_UNIT_BYTES / 2, 1), true);
+    expect(client.audioAppends).toHaveLength(0);
+    socket.emit('message', Buffer.alloc(AUDIO_UNIT_BYTES / 2, 1), true);
+    expect(client.audioAppends).toHaveLength(1);
+  });
+
+  it('静音不关闭音频通道：视频帧仍被记录，TTS 下行照常发送，解除后音频带上最新视频帧', async () => {
+    const client = await startSession({ video: true });
+    const socket = await openAudioSocket();
+
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'mute', muted: true })), false);
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'video', data: 'frame-while-muted' })), false);
+
+    const spoken = Buffer.alloc(2400, 7);
+    await client.onEvent({ type: 'spoken', text: '静音期间播报', audio: spoken.toString('base64') });
+    expect(socket.sent.some((data) => Buffer.isBuffer(data) && data.equals(spoken))).toBe(true);
+    expect(client.audioAppends).toHaveLength(0);
+
+    socket.emit('message', Buffer.from(JSON.stringify({ type: 'mute', muted: false })), false);
+    socket.emit('message', Buffer.alloc(AUDIO_UNIT_BYTES, 1), true);
+    expect(client.audioAppends).toHaveLength(1);
+    expect(client.audioAppends[0].opts.video_frames).toEqual(['frame-while-muted']);
+    // 静音期间和恢复后连接都没被关闭。
+    expect(socket.readyState).toBe(1);
   });
 });
 

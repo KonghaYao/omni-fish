@@ -77,7 +77,7 @@
 - `voiceRef`：本地 WAV 路径（校验：≤32MB、RIFF/WAVE、format=1、1 声道、16000Hz、16 位）；通过后 base64 按 `audioRef` 形状放入 `session.init.tts_prompt_audio`。为空则不发送、行为不变。设置页把它收在「高级 · 私有化部署」折叠区（默认收起）：音色克隆需要私有化部署，托管端点会忽略。
 - 音色回执：`session.created` 的 `resume.tts_prompt_audio_sha256` / `system_audio_sha256` 与发出去的参考音频 sha256 对账，结果记在 `/status.voiceCheck`（`accepted`，`reason: ok | replaced | unreported`，只暴露 sha 前 12 位）。
 - 两者可通过 `POST /api/omni-fish/v4/voice` 保存到 `.omni-prefs.json`；设置页改动下次 start 生效。
-- 手动输出静音（「闭上耳朵」/「睁开耳朵」）：前端按钮只控制播放侧 master GainNode，静音时 `gain=0`，播放链路为 source → master gain → AnalyserNode → destination，orb 不再响应播放声音；麦克风采集/上行是独立链路，不受影响。静音时圆球左上角显示红色叉 + 声音图标徽标，点击徽标即可恢复；收起态与后台任务数量角标上下错开，右上角展开按钮保持独立。停止通话或组件卸载时复位为未静音。
+- 手动静音（「闭上耳朵」/「睁开耳朵」）：前端按钮同时关闭 omni 语音输出与麦克风唤醒/聆听输入。播放侧只控制 master GainNode，静音时 `gain=0`，播放链路为 source → master gain → AnalyserNode → destination，orb 不再响应播放声音；采集侧停止麦克风并释放 track/AudioContext，发送 mute 控制让后台清空未满 1 秒 buffer、忽略静音期间的二进制音频并停止 `input.append`；摄像头/屏幕共享、音频 WebSocket 与 TTS 下行不关闭。静音时圆球左上角显示红色叉 + 声音图标徽标，点击徽标即可恢复；收起态与后台任务数量角标上下错开，右上角展开按钮保持独立。停止通话或组件卸载时复位为未静音。
 
 ## 浮窗与卡片
 

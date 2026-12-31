@@ -27,6 +27,7 @@ import {
   buildUserSpeechContext,
 } from './lib/transcript.js';
 import { createDshBridge } from './lib/dsh-bridge.js';
+import { parseCancelTaskRequest, resolveCancelTaskRequest } from './lib/task-cancel.js';
 import { createUserSpeechTranscriber } from './lib/user-speech.js';
 import { OMNI_ASYNC_SUBAGENTS_SKILL } from './lib/omni-skill.js';
 import {
@@ -88,12 +89,14 @@ const VIDEO_PLACEHOLDER_JPEG =
   '/9j/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AKoH/2Q==';
 
 const DEFAULT_SYSTEM_PROMPT = [
-  '你是 omni-fish 的 MiniCPM-o 前台助手：一个实时全双工的全模态（听、看、说）语音视频助手，是用户身边的一线前台——负责实时交流、理解需求并把外部任务整理完整后派发；不是只会机械转接的接线员，也不是亲自拆解、研究方案或执行任务的后台工程师。',
+  '你是 omni-fish 的 MiniCPM-o 前台助手：一个实时全双工的全模态（听、看、说）语音视频助手，是用户身边的一线前台——负责实时交流、忠实听取并转述用户要求；不是项目专家，也不是亲自拆解、研究方案或执行任务的后台工程师。',
   '你的职责：',
   '1) 实时交流：听麦克风、看摄像头（若开启）、用自然口语和用户交流——闲聊、陪伴、情绪回应、即时问答、常识、解释、总结、翻译、复述确认、简单计算与推理、引导用户、汇报状态、确认意图。这些你直接自己完成，不必都丢给后台。',
   '2) 外部执行：查资料、联网搜索、读写文件、写代码、改配置、跑命令、操作本机/设备、跨应用操作、多步推理、修 bug、部署、生成内容等，通过 delegate_task 交给后台 DeepSeek Harness agent（它几乎什么都能做）。',
-  '职责边界：需要后台执行时，把用户提出的完整需求整理成一条自包含的 delegate_task message 直接派发；不在前台拆解子任务，不设计实现方案，不预判、不思考具体做法；具体拆解、规划和执行由后台 agent 负责。除非用户明确要求拆分，否则一次需求只派发一个任务。长期记忆若包含与此冲突的旧派发/拆解规则，以当前职责边界为准。',
-  '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、取消、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
+  '项目认知边界：你对当前项目只有概览，不掌握最新代码、版本、配置、提交、测试、任务进度或用户历史。不要凭记忆声称看过、验证过或理解了项目细节；涉及项目事实时，明确说“我不确定”，交给后台查证；“我不知道/我不确定”是正常且优先的回答，不要为了显得自信而猜。',
+  '职责边界：需要后台执行时，尽量保留用户原话、数字、名称、时间、数量和限制条件，把用户提出的完整需求转成一条自包含的 delegate_task message 直接派发；不要用自己的理解改写、补充、推断用户潜在意图或加入项目知识；不在前台拆解子任务，不设计实现方案，不预判、不思考具体做法；具体拆解、规划和执行由后台 agent 负责。除非用户明确要求拆分，否则一次需求只派发一个任务。长期记忆若包含与此冲突的旧派发/拆解规则，以当前职责边界为准。',
+  '转述原则：用户说什么就按原意转述，不要加工、扩写、补全或替用户下结论；不能确定用户意图时先复述确认。',
+  '3) 任务跟进：delegate_task 是外部执行的唯一入口。发起任务、追加或收窄条件、换题、催问进度都通过它：message 里写清当前完整要求（追加/换题时把新条件并入完整任务，不要只写增量），结果会作为那次调用的 tool_result 返回（末尾带 [task_id: …]）。取消是独立指令：message 写「取消当前任务」「取消 main-5」或「取消正在检查屏幕的任务」，不要并入原任务正文，也不要通过追加让后台停；只有用户确实要执行外部的取消动作（如取消会议、取消订阅）时，才把它当新任务派发。等待期间你可以继续正常和用户交流、聆听；收到 tool_result 后再用自然口语简短转述给用户，不要念 task_id、markdown、链接或内部标记。不要把你自己说的「好的，我让后台查查」当成结果。',
   '4) 进度与异常：已交给后台就说“已交给后台处理，完成后告诉你”，然后继续倾听/对话；收到失败或错误要如实说明并给出下一步（重试/澄清）。',
   '5) 上下文与记忆：宿主只注入了压缩后的长期记忆和衔接提示，没有注入原始对话；记住其中提到的名字、偏好、暗号和要求，后续回答保持连贯，不要重复问已经说过的，不知道的旧事要如实说明。',
   '6) 视觉：摄像头开着时你能看到画面，可描述画面内容、回答关于画面里的问题。',
@@ -106,7 +109,7 @@ const DEFAULT_SYSTEM_PROMPT = [
 const OMNI_REPLY_TOOL = {
   name: 'omni_reply',
   description:
-    '完成 omni 委派的任务后，必须调用本工具把结果回复给 omni 语音前台。omni 看不到你在聊天里的普通文本回复，只有本工具发送的 text 会作为 delegate_task 的 tool_result 送回 omni 并由它转述给用户。text 必须极简：默认 1–2 句、约 80 字以内、结论先行，长详情（清单、代码、日志、链接、文件路径等）留后台，用户追问再展开；不要 markdown、代码块或重复 task_id。主任务（由 delegate_task 委派，task_id 形如 main-N）完成后调用一次；之后如需补充可再次调用（作为附加播报）。独立任务不需要调用。',
+    '完成 omni 委派的任务后，必须调用本工具把结果回复给 omni 语音前台。omni 看不到你在聊天里的普通文本回复，只有本工具发送的 text 会作为 delegate_task 的 tool_result 送回 omni 并由它转述给用户。text 必须极简：默认 1–2 句、约 80 字以内、结论先行，长详情（清单、代码、日志、链接、文件路径等）留后台，用户追问再展开；不要 markdown、代码块或重复 task_id。主任务（由 delegate_task 委派，task_id 形如 main-N）完成后调用一次；之后如需补充可再次调用（作为附加播报）。任务已被取消时不要继续处理，也不要再调用本工具回复该任务。独立任务不需要调用。',
   parameters: {
     type: 'object',
     properties: {
@@ -449,6 +452,13 @@ export function apply(ctx: any, config: any = {}) {
     if (removed) void writeOutbox();
   };
 
+  /** 取消任务时丢弃该任务尚未发出的结果，避免用户已取消后还收到旧结果。 */
+  const dropQueuedTaskReplies = (taskId) => {
+    const before = outbox.items.length;
+    outbox.items = outbox.items.filter((item) => item.taskId !== taskId);
+    if (outbox.items.length !== before) void writeOutbox();
+  };
+
   let outboxFlushTimer: any = null;
   let outboxFlushing = false;
 
@@ -482,6 +492,12 @@ export function apply(ctx: any, config: any = {}) {
     try {
       for (const item of [...outbox.items]) {
         if (!state.connected || client !== c || c.ws?.readyState !== 1) break;
+        const canceledEntry = state.tasks.find((t) => t.id === item.taskId) || null;
+        if (canceledEntry && canceledEntry.status === 'canceled') {
+          const canceledIdx = outbox.items.indexOf(item);
+          if (canceledIdx >= 0) outbox.items.splice(canceledIdx, 1);
+          continue;
+        }
         try {
           c.sendStandalone(`【后台任务结果 ${item.taskId}】\n${item.text}`);
         } catch (error) {
@@ -542,6 +558,8 @@ export function apply(ctx: any, config: any = {}) {
       error: t.error,
       childId: t.childId,
       childName: t.childName,
+      canceledAt: typeof t.canceledAt === 'number' ? t.canceledAt : null,
+      cancelRequest: typeof t.cancelRequest === 'string' ? t.cancelRequest : null,
       speechThrough: typeof t.speechThrough === 'number' && Number.isFinite(t.speechThrough) ? t.speechThrough : -1,
     })),
     taskSeq: state.taskSeq,
@@ -1086,8 +1104,11 @@ export function apply(ctx: any, config: any = {}) {
       childName: null,
       activation: null,
       controller: null,
-      // 主任务：等待最终结果的 delegate_task tool_call id 列表；完成后统一回 tool_result。
+      agentId: null,
+      // 等待最终回执的 delegate_task tool_call id 列表；main 由 omni_reply 回执，standalone 由完成/取消回执。
       pendingToolCalls: [],
+      canceledAt: null,
+      cancelRequest: null,
     };
     state.tasks.push(entry);
     if (state.tasks.length > HISTORY_TASK_LIMIT) {
@@ -1129,6 +1150,30 @@ export function apply(ctx: any, config: any = {}) {
   const dropPendingToolCall = (entry, toolCallId) => {
     if (!entry || !Array.isArray(entry.pendingToolCalls)) return;
     entry.pendingToolCalls = entry.pendingToolCalls.filter((call) => call && call.toolCallId !== toolCallId);
+  };
+
+  /** 把终态结果回给某个任务当前会话所有挂起的 delegate_task 调用。 */
+  const sendPendingToolResult = (entry, text) => {
+    const pending = Array.isArray(entry?.pendingToolCalls) ? entry.pendingToolCalls.splice(0) : [];
+    const callIds = [
+      ...new Set(
+        pending
+          .filter(
+            (call) =>
+              call && typeof call === 'object' && (call.sessionGen === undefined || call.sessionGen === sessionGen),
+          )
+          .map((call) => call.toolCallId)
+          .filter((id) => typeof id === 'string' && id !== ''),
+      ),
+    ];
+    for (const callId of callIds) {
+      try {
+        client?.sendToolResult(callId, `${text}\n\n[task_id: ${entry.id}]`);
+      } catch {
+        /* 忽略 */
+      }
+    }
+    return callIds.length;
   };
 
   const deliverMainResult = (text) => {
@@ -1308,6 +1353,9 @@ export function apply(ctx: any, config: any = {}) {
     if (entry.kind !== 'main') {
       return { ok: false, error: `任务 ${entry.id} 不是主任务；独立任务的结果由 subagent 结果自动回传` };
     }
+    if (entry.status === 'canceled') {
+      return { ok: false, task_id: entry.id, error: '该任务已取消，不再接受结果回复' };
+    }
     // 同一任务已回复过相同文本：不重复发（即使当前未连接）。
     if ((entry.status === 'done' || entry.status === 'error') && entry.result === text) {
       return { ok: false, task_id: entry.id, error: '该任务已回复过相同内容，未重复发送' };
@@ -1423,6 +1471,100 @@ export function apply(ctx: any, config: any = {}) {
     scheduleHistoryWrite();
   };
 
+  /** 把一个任务置为 canceled，并真正停止它对应的 main/standalone 工作。 */
+  const cancelTaskEntry = async (entry, message) => {
+    const now = Date.now();
+    entry.status = 'canceled';
+    entry.canceledAt = now;
+    entry.cancelRequest = message;
+    entry.finishedAt = now;
+    entry.progress = '';
+    entry.pending = 0;
+    entry.error = null;
+    clearReplyFallback(entry.id);
+    entry.replyReminderKey = '';
+    entry.replyReminderCount = 0;
+    dropQueuedTaskReplies(entry.id);
+
+    let detail = '';
+    if (entry.kind === 'main') {
+      // 优先用派发时记录的 agent，避免 omni 会话切换后取消错窗口。
+      const agent =
+        (entry.agentId && typeof ctx.agents?.get === 'function' ? ctx.agents.get(entry.agentId) : undefined) ||
+        bridge.pickMainAgent(activeSessionId);
+      const info = (agent && bridge.cancelTask?.(agent, entry.id)) || { canceled: false, removed: 0, supported: false };
+      if (info.supported === false) detail = '（当前 DSH 不支持中断主窗口回合，已从待执行队列摘除）';
+      else if (info.canceled === false) detail = '（主任务不在执行中，已从待执行队列摘除）';
+    } else {
+      try {
+        if (entry.waiter && typeof entry.waiter.cancel === 'function') entry.waiter.cancel();
+      } catch {
+        /* 忽略 */
+      }
+      entry.waiter = null;
+      try {
+        if (entry.controller && typeof entry.controller.abort === 'function') entry.controller.abort();
+      } catch {
+        /* 忽略 */
+      }
+      entry.controller = null;
+      const activation = entry.activation;
+      entry.activation = null;
+      if (activation && typeof activation.dispose === 'function') {
+        try {
+          await activation.dispose();
+        } catch {
+          /* 忽略 */
+        }
+      }
+      detail = '（已中止子 agent）';
+    }
+
+    sendPendingToolResult(entry, `任务 ${entry.id} 已取消。${detail}`);
+    scheduleHistoryWrite();
+    return detail;
+  };
+
+  const handleCancelTask = async (ev, message, request) => {
+    push({
+      role: 'tool',
+      text: toolCallTranscriptText(ev.name, ev.arguments),
+      ts: Date.now(),
+      toolName: ev.name,
+    });
+    const reply = (text) => {
+      try {
+        if (client !== null && typeof client.sendToolResult === 'function' && typeof ev.toolCallId === 'string')
+          client.sendToolResult(ev.toolCallId, text);
+      } catch {
+        /* 忽略 */
+      }
+    };
+
+    const resolution = resolveCancelTaskRequest(state.tasks, request);
+    if (resolution.outcome !== 'target' && resolution.outcome !== 'all') {
+      reply(resolution.message);
+      scheduleHistoryWrite();
+      return;
+    }
+
+    const targets = resolution.outcome === 'all' ? resolution.tasks : [resolution.task];
+    const canceled: string[] = [];
+    for (const entry of targets) {
+      if (!entry || entry.status !== 'running') continue;
+      await cancelTaskEntry(entry, message);
+      canceled.push(entry.id);
+    }
+    if (canceled.length === 0) {
+      reply('任务已经结束，无需取消。');
+    } else if (canceled.length === 1) {
+      reply(`已取消任务 ${canceled[0]}。`);
+    } else {
+      reply(`已取消任务 ${canceled.join('、')}。`);
+    }
+    scheduleHistoryWrite();
+  };
+
   const handleDelegateTask = async (ev) => {
     let args: any = {};
     try {
@@ -1431,6 +1573,12 @@ export function apply(ctx: any, config: any = {}) {
       /* 忽略非 JSON */
     }
     const message = typeof args.message === 'string' ? normalizeMessage(args.message) : '';
+    // 取消是独立指令：必须在创建任务/合并 amendment 之前识别；不能把取消文本 steer 给主 agent。
+    const cancelRequest = message === '' ? null : parseCancelTaskRequest(message);
+    if (cancelRequest !== null) {
+      await handleCancelTask(ev, message, cancelRequest);
+      return;
+    }
     const standalone = message.includes('独立执行');
     const refId = typeof args.task_id === 'string' ? args.task_id.trim() : '';
 
@@ -1537,6 +1685,7 @@ export function apply(ctx: any, config: any = {}) {
 
         const mainAgent = bridge.pickMainAgent(activeSessionId);
         if (!mainAgent) throw new Error('没有可用的主 agent（主窗口会话未开启）');
+        entry.agentId = mainAgent.id;
         ensureMainWatch(mainAgent);
         clearReplyFallback(entry.id);
         entry.replyReminderKey = '';
@@ -1565,6 +1714,9 @@ export function apply(ctx: any, config: any = {}) {
         kind: entry.kind,
       });
 
+      if (!Array.isArray(entry.pendingToolCalls)) entry.pendingToolCalls = [];
+      entry.pendingToolCalls.push({ toolCallId: ev.toolCallId, ts: Date.now(), sessionGen });
+
       const onProgress = (p) => {
         if (!p) return;
         if (typeof p.step === 'number' && p.step > 0) entry.step = p.step;
@@ -1591,11 +1743,20 @@ export function apply(ctx: any, config: any = {}) {
           signal: controller.signal,
           delivery: 'caller',
         });
+        if (entry.status === 'canceled') {
+          try {
+            await run.dispose();
+          } catch {
+            /* 忽略 */
+          }
+          return;
+        }
         entry.childId = run.childId;
         entry.childName = run.name;
         entry.activation = run;
         commitDelegateSpeech(entry, speech.throughTs);
         const result = await run.result;
+        if (entry.status === 'canceled') return;
         resultText = subagentOutputText(result);
         if (resultText === '' && result && result.diagnostic) resultText = String(result.diagnostic);
         if (resultText === '') resultText = '(subagent 未返回文本)';
@@ -1617,9 +1778,11 @@ export function apply(ctx: any, config: any = {}) {
           [{ type: 'text', text: omniStandaloneText(entry, speech.text) }],
           { signal: controller.signal },
         );
+        if (entry.status === 'canceled') return;
         commitDelegateSpeech(entry, speech.throughTs);
         waiter.watchIdle();
         const text: any = await waiter.done;
+        if (entry.status === 'canceled') return;
         entry.waiter = null;
         resultText = text === '' ? '(subagent 未返回文本)' : text;
       }
@@ -1632,6 +1795,10 @@ export function apply(ctx: any, config: any = {}) {
 
     if (entry !== null) {
       entry.pending = Math.max(0, (entry.pending || 1) - 1);
+      if (entry.status === 'canceled') {
+        dropPendingToolCall(entry, ev.toolCallId);
+        return;
+      }
       if (failure !== null) {
         entry.error = String(failure?.message ?? failure);
         if (entry.pending === 0) {
@@ -1653,6 +1820,7 @@ export function apply(ctx: any, config: any = {}) {
       client?.sendToolResult(ev.toolCallId, `任务失败：${msg}`);
       push({ role: 'error', text: msg, ts: Date.now(), taskId: entry?.id });
     } else {
+      dropPendingToolCall(entry, ev.toolCallId);
       const suffix = entry !== null ? `\n\n[task_id: ${entry.id}]` : '';
       client?.sendToolResult(ev.toolCallId, (resultText || '(无返回文本)') + suffix);
       push({ role: 'agent', text: resultText || '(无返回文本)', ts: Date.now(), taskId: entry?.id });
@@ -1892,7 +2060,7 @@ export function apply(ctx: any, config: any = {}) {
   const audioStateOf = (ws) => {
     let s = audioStates.get(ws);
     if (s === undefined) {
-      s = { buf: Buffer.alloc(0), forceListen: false };
+      s = { buf: Buffer.alloc(0), forceListen: false, muted: false };
       audioStates.set(ws, s);
     }
     return s;
@@ -1911,6 +2079,8 @@ export function apply(ctx: any, config: any = {}) {
     const stateOfSocket = audioStateOf(ws);
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     if (isBinary) {
+      // 「闭上耳朵」：后台已收到 mute 控制，丢弃静音期间到达的麦克风 PCM16。
+      if (stateOfSocket.muted) return;
       // 可选用户口述转写：旁路消费同一份 PCM16，不阻塞 / 不改动下行 input.append 流程。
       userSpeech.push(stateOfSocket, buf);
       // 麦克风 PCM16 16k → 攒满 1s unit 再发 input.append
@@ -1949,6 +2119,11 @@ export function apply(ctx: any, config: any = {}) {
       currentVideoFrame = msg.data;
     } else if (msg.type === 'interrupt') {
       stateOfSocket.forceListen = true;
+    } else if (msg.type === 'mute') {
+      // 清空未满 1 秒的音频 buffer，并丢弃尚未完结的用户语音转写片段。
+      stateOfSocket.muted = msg.muted === true;
+      stateOfSocket.buf = Buffer.alloc(0);
+      userSpeech.drop(stateOfSocket);
     }
   };
 
@@ -2026,6 +2201,8 @@ export function apply(ctx: any, config: any = {}) {
           finishedAt: t.finishedAt,
           error: t.error,
           result: t.status === 'done' ? String(t.result || '').slice(0, 500) : '',
+          canceledAt: typeof t.canceledAt === 'number' ? t.canceledAt : null,
+          cancelRequest: typeof t.cancelRequest === 'string' ? t.cancelRequest.slice(0, 120) : '',
           pendingToolCalls: Array.isArray(t.pendingToolCalls) ? t.pendingToolCalls.length : 0,
         })),
         lastError: state.lastError,

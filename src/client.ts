@@ -564,6 +564,7 @@ window.__ModuleLoader__.load({
 .ofish-task.is-running .ofish-task-dot { background: var(--ofish-accent,#2563eb); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
 .ofish-task.is-done .ofish-task-dot { background: var(--dsw-alias-state-success-primary,#2f9e44); }
 .ofish-task.is-error .ofish-task-dot { background: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task.is-canceled .ofish-task-dot { background: var(--dsw-alias-label-secondary,#6b7280); }
 .ofish-task-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .ofish-task-title {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -581,6 +582,7 @@ window.__ModuleLoader__.load({
 .ofish-task-state { font-weight: 650; color: var(--dsw-alias-label-secondary,#6b7280); white-space: nowrap; }
 .ofish-task.is-running .ofish-task-state { color: var(--ofish-accent,#2563eb); }
 .ofish-task.is-error .ofish-task-state { color: var(--dsw-alias-state-error-primary,#d23f3f); }
+.ofish-task.is-canceled .ofish-task-state { color: var(--dsw-alias-label-secondary,#6b7280); }
 .ofish-task-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ofish-task-amend {
   padding: 0 5px; border-radius: 5px; font-size: 9.5px; line-height: 1.55;
@@ -950,7 +952,7 @@ window.__ModuleLoader__.load({
   pointer-events: none;
   user-select: none;
 }
-/* 手动静音 omni 语音输出（「闭上耳朵」）：圆球左上角红叉 + 声音图标提示
+/* 手动关闭语音输出与聆听（「闭上耳朵」）：圆球左上角红叉 + 声音图标提示
    若后台任务角标也在左上角，则把静音徽标下移，避免两个角标重叠。 */
 .ofish-mute-badge {
   position: absolute; left: 2px; top: 2px; z-index: 6;
@@ -2399,6 +2401,7 @@ void main() {
       const wsPendingRef = useRef(false);
       const audioGenRef = useRef(0);
       const micRef = useRef(null);
+      const micGenRef = useRef(0);
       const camRef = useRef(null);
       const camPreviewRef = useRef(null);
       const cameraFacingRef = useRef('user');
@@ -2802,6 +2805,16 @@ void main() {
           setSpeaking(false);
         }, remaining);
       };
+      // 静音控制消息只走现有音频 WebSocket，不关闭视频/播放通道。
+      const sendAudioMute = (muted) => {
+        const ws = wsRef.current;
+        if (!ws || ws.readyState !== 1) return;
+        try {
+          ws.send(JSON.stringify({ type: 'mute', muted }));
+        } catch {
+          /* 忽略 */
+        }
+      };
       const toggleSoundMuted = () => {
         const next = !soundMutedRef.current;
         soundMutedRef.current = next;
@@ -2814,6 +2827,10 @@ void main() {
             /* 忽略 */
           }
         }
+        // 闭上耳朵 = 关闭 omni 语音输出 + 停止麦克风聆听；睁开耳朵时仅在通话仍连接时恢复采集。
+        if (next) stopMic();
+        sendAudioMute(next);
+        if (!next && status.connected) void startMic();
       };
       // 结束通话 / 卸载时恢复未静音，避免静音状态跨通话残留。
       const resetSoundMuted = () => {
@@ -2845,6 +2862,8 @@ void main() {
         }
       };
       const stopMic = () => {
+        // 让仍在等待 getUserMedia 的旧启动失效，即使当前还没有 micRef。
+        micGenRef.current += 1;
         const m = micRef.current;
         if (!m) return;
         micRef.current = null;
@@ -3266,14 +3285,26 @@ void main() {
       };
       const startMic = async () => {
         if (micRef.current) return;
+        if (soundMutedRef.current) return;
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           setAvError('当前环境不支持麦克风采集，请在浏览器中打开 Web GUI 并允许麦克风权限。');
           return;
         }
+        const gen = micGenRef.current + 1;
+        micGenRef.current = gen;
         try {
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
+          // 授权期间已经静音/断开：立刻释放轨道，不能残留采集。
+          if (gen !== micGenRef.current || soundMutedRef.current) {
+            try {
+              stream.getTracks().forEach((track) => track.stop());
+            } catch {
+              /* 忽略 */
+            }
+            return;
+          }
           const AC = window.AudioContext || window.webkitAudioContext;
           let ctx;
           try {
@@ -3287,6 +3318,19 @@ void main() {
             } catch {
               /* 忽略 */
             }
+          }
+          if (gen !== micGenRef.current || soundMutedRef.current) {
+            try {
+              ctx.close();
+            } catch {
+              /* 忽略 */
+            }
+            try {
+              stream.getTracks().forEach((track) => track.stop());
+            } catch {
+              /* 忽略 */
+            }
+            return;
           }
           const source = ctx.createMediaStreamSource(stream);
           // 麦克风分析节点串在采集链路中（Analyser 直通），不改变送往 WS 的 PCM 数据与 AEC/NS 设置。
@@ -3371,6 +3415,10 @@ void main() {
           const wsUrl = base.replace(/^http/, 'ws').replace(/\/$/, '') + '/api/omni-fish/v4/audio';
           const ws = new WebSocket(wsUrl);
           ws.binaryType = 'arraybuffer';
+          // 通道打开前如果已经静音，补发控制消息，确保后台清空/忽略麦克风音频。
+          ws.onopen = () => {
+            if (soundMutedRef.current) sendAudioMute(true);
+          };
           ws.onmessage = (ev) => {
             if (ev.data instanceof ArrayBuffer) playPcm16(new Uint8Array(ev.data));
           };
@@ -3678,15 +3726,18 @@ void main() {
       const hasMoreFinished = finishedTasks.length > 3;
       const renderTask = (t, index) => {
         const running = t && t.status === 'running';
+        const canceled = t && t.status === 'canceled';
         const elapsed = Math.max(0, Math.round(((t.finishedAt || Date.now()) - (t.startedAt || Date.now())) / 1000));
-        const stateLabel = running ? '进行中' : t.status === 'error' ? '失败' : '已完成';
+        const stateLabel = running ? '进行中' : canceled ? '已取消' : t.status === 'error' ? '失败' : '已完成';
         const kindLabel = t.kind === 'standalone' ? '独立' : '主任务';
         const title = String(t.task || '未命名任务');
         return h(
           'div',
           {
             key: t.id || index,
-            className: 'ofish-task' + (running ? ' is-running' : t.status === 'error' ? ' is-error' : ' is-done'),
+            className:
+              'ofish-task' +
+              (running ? ' is-running' : canceled ? ' is-canceled' : t.status === 'error' ? ' is-error' : ' is-done'),
             title,
           },
           h('span', { className: 'ofish-task-dot' }),
@@ -4183,8 +4234,8 @@ void main() {
               {
                 type: 'button',
                 className: 'ofish-mute-badge',
-                title: 'omni 语音已关闭，点击睁开耳朵（麦克风仍在聆听）',
-                'aria-label': 'omni 语音已关闭，点击睁开耳朵',
+                title: 'omni 语音已关闭，麦克风聆听也已停止，点击睁开耳朵',
+                'aria-label': 'omni 语音与麦克风聆听已关闭，点击睁开耳朵',
                 onClick: (event) => {
                   event.stopPropagation();
                   toggleSoundMuted();
@@ -4303,11 +4354,13 @@ void main() {
           {
             type: 'button',
             className: 'ofish-orb-control' + (soundMuted ? ' is-on' : ''),
-            'aria-label': soundMuted ? '睁开耳朵，恢复 omni 语音输出' : '闭上耳朵，关闭 omni 语音输出',
+            'aria-label': soundMuted
+              ? '睁开耳朵，恢复 omni 语音输出并重新开启麦克风聆听'
+              : '闭上耳朵，关闭 omni 语音输出并停止麦克风聆听',
             'aria-pressed': soundMuted,
             title: soundMuted
-              ? '睁开耳朵，恢复 omni 语音输出（麦克风仍在聆听）'
-              : '闭上耳朵，只静音 omni 的语音输出，不影响麦克风聆听',
+              ? '睁开耳朵，恢复 omni 语音输出与麦克风聆听'
+              : '闭上耳朵，同时关闭 omni 语音输出与麦克风聆听',
             onClick: toggleSoundMuted,
           },
           iconSpeaker(16),

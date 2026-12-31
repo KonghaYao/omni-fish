@@ -160,7 +160,15 @@ export function createDshBridge(ctx: any) {
       }
     };
 
-    return { done, watchIdle, cancel: cleanup };
+    return {
+      done,
+      watchIdle,
+      // 取消 watcher 时同时结算 done，避免调用方（standalone 追加等待）永久挂起。
+      cancel: () => {
+        cleanup();
+        finish(finalText());
+      },
+    };
   };
 
   return {
@@ -197,6 +205,47 @@ export function createDshBridge(ctx: any) {
       if (agent === undefined || agent === null) throw new Error('omni-fish: 没有可用的 DSH agent（主窗口会话未开启）');
       if (typeof agent.steer === 'function') agent.steer(userMessage(task, meta));
       else agent.followup(userMessage(task, meta));
+    },
+
+    /**
+     * 取消主任务（omni main-N）。DSH 的取消是 agent 粒度的：
+     * - 先从 inbox 摘掉 source.taskId 等于该任务的消息，避免取消后又被消费/再次唤醒；
+     * - 再用 agent.cancel(..., { keepInbox: true }) 中止当前回合，保留用户其它排队消息。
+     * 当前回合若是同一主 agent 上的其它工作也会被一并中止，这是 DSH 没有按消息粒度中断 API 的限制。
+     */
+    cancelTask(agent: any, taskId: string) {
+      let removed = 0;
+      let canceled = false;
+      let supported = false;
+      if (agent === undefined || agent === null) return { canceled, removed, supported };
+      try {
+        const inbox = agent.inbox;
+        for (const list of [inbox?.nextStep, inbox?.nextTurn]) {
+          if (!Array.isArray(list)) continue;
+          for (const message of [...list]) {
+            if (!message || message.source?.taskId !== taskId) continue;
+            try {
+              if (inbox.remove(message.id)) removed += 1;
+            } catch {
+              /* 忽略单条摘除失败 */
+            }
+          }
+        }
+      } catch {
+        /* 忽略 inbox 异常 */
+      }
+      try {
+        if (typeof agent.cancel === 'function') {
+          supported = true;
+          if (agent.status === 'running') {
+            agent.cancel({ kind: 'user' }, { keepInbox: true });
+            canceled = true;
+          }
+        }
+      } catch {
+        /* 忽略取消失败，任务状态仍由 host 标记为 canceled */
+      }
+      return { canceled, removed, supported };
     },
 
     /**

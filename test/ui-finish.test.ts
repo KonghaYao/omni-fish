@@ -585,10 +585,10 @@ describe('orb 实时音频分析（AnalyserNode / 音量 / 频率）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. 手动关闭 omni 语音输出（「闭上耳朵」）：控制、播放 master gain、徽标与恢复。
+// 5. 手动关闭 omni 语音输出与聆听（「闭上耳朵」）：控制、播放 master gain、麦克风与徽标恢复。
 // ---------------------------------------------------------------------------
 
-describe('手动关闭 omni 语音输出（闭上耳朵）', () => {
+describe('手动关闭 omni 语音输出与聆听（闭上耳朵）', () => {
   const soundControlText = findVariableDeclaration('soundControl')?.initializer?.getText(sourceFile) ?? '';
   const muteBadgeCalls = hCallsIn(sourceFile).filter((call) => hCallClassName(call) === 'ofish-mute-badge');
 
@@ -602,7 +602,9 @@ describe('手动关闭 omni 语音输出（闭上耳朵）', () => {
     expect(soundControlText, '静音按钮应暴露切换状态').toContain("'aria-pressed': soundMuted");
     expect(soundControlText, '静音按钮应有可访问名称').toContain("'aria-label': soundMuted");
     expect(soundControlText, '静音按钮应有 title 提示').toContain('title: soundMuted');
-    expect(soundControlText, '但只关闭 omni 语音输出').toContain('只静音 omni 的语音输出，不影响麦克风聆听');
+    expect(soundControlText, '提示同时关闭语音输出与麦克风聆听').toContain('关闭 omni 语音输出并停止麦克风聆听');
+    expect(soundControlText, 'title 说明会同时关闭麦克风聆听').toContain('同时关闭 omni 语音输出与麦克风聆听');
+    expect(soundControlText, '恢复时说明重新开启麦克风聆听').toContain('恢复 omni 语音输出与麦克风聆听');
     expect(soundControlText, '点击后切换静音状态').toContain('onClick: toggleSoundMuted');
 
     const controlsCall = hCallsIn(sourceFile).find((call) =>
@@ -624,8 +626,47 @@ describe('手动关闭 omni 语音输出（闭上耳朵）', () => {
 
     const toggleText = findVariableDeclaration('toggleSoundMuted')?.initializer?.getText(sourceFile) ?? '';
     expect(toggleText, '切换静音时同步 master gain').toContain('p.gain.gain.value = next ? 0 : 1;');
-    expect(toggleText, '手动静音不停止麦克风采集').not.toContain('stopMic');
     expect(toggleText, '手动静音不结束播放计时').not.toContain('stopPlayback');
+  });
+
+  it('静音会停止麦克风并通知后台，解除后仅在通话连接时恢复采集', () => {
+    const toggleText = findVariableDeclaration('toggleSoundMuted')?.initializer?.getText(sourceFile) ?? '';
+    expect(toggleText, '闭上耳朵时停止麦克风采集').toContain('if (next) stopMic();');
+    expect(toggleText, '静音状态通知后台').toContain('sendAudioMute(next);');
+    expect(toggleText, '仅在通话仍连接时解除静音后重新采集').toContain(
+      'if (!next && status.connected) void startMic();',
+    );
+    expect(toggleText, '静音不关闭摄像头/屏幕共享').not.toContain('stopCamera');
+    expect(toggleText).not.toContain('stopScreen');
+    expect(toggleText, '静音不关闭音频 WebSocket').not.toContain('close()');
+
+    const sendMuteText = findVariableDeclaration('sendAudioMute')?.initializer?.getText(sourceFile) ?? '';
+    expect(sendMuteText, '通过现有音频 WebSocket 发送 mute 控制').toContain(
+      "ws.send(JSON.stringify({ type: 'mute', muted }))",
+    );
+    expect(sendMuteText, '通道未打开时不发送').toContain('ws.readyState !== 1');
+    expect(sourceFile.text, '音频通道打开时补发尚未送达的静音状态').toMatch(
+      /ws\.onopen = \(\) => \{[\s\S]*?if \(soundMutedRef\.current\) sendAudioMute\(true\);/,
+    );
+  });
+
+  it('getUserMedia 授权期间进入静音时立刻停止轨道并返回，不残留采集', () => {
+    const startMicText = findVariableDeclaration('startMic')?.initializer?.getText(sourceFile) ?? '';
+    expect(startMicText, '静音时不再启动采集').toContain('if (soundMutedRef.current) return;');
+    expect(startMicText, 'getUserMedia 有代次标记').toContain('const gen = micGenRef.current + 1;');
+
+    const grantedAt = startMicText.indexOf('const stream = await navigator.mediaDevices.getUserMedia');
+    const mutedCheckAt = startMicText.indexOf('if (gen !== micGenRef.current || soundMutedRef.current)', grantedAt);
+    const stopTracksAt = startMicText.indexOf('stream.getTracks().forEach((track) => track.stop());', mutedCheckAt);
+    const audioContextAt = startMicText.indexOf('const AC =', stopTracksAt);
+    expect(grantedAt, '应等待 getUserMedia 授权').toBeGreaterThan(-1);
+    expect(mutedCheckAt, '授权完成后检查是否已静音/失效').toBeGreaterThan(grantedAt);
+    expect(stopTracksAt, '已静音时停止轨道').toBeGreaterThan(mutedCheckAt);
+    expect(audioContextAt, '停止轨道发生在创建 AudioContext 之前').toBeGreaterThan(stopTracksAt);
+    expect(startMicText.slice(stopTracksAt, audioContextAt), '停止轨道后立即返回').toMatch(/return;/);
+
+    const stopMicText = findVariableDeclaration('stopMic')?.initializer?.getText(sourceFile) ?? '';
+    expect(stopMicText, '停止麦克风时作废进行中的授权').toContain('micGenRef.current += 1;');
   });
 
   it('静音时在圆球左上角显示红叉 + 声音提示徽标，且不抢占 orb 交互', () => {
@@ -644,7 +685,10 @@ describe('手动关闭 omni 语音输出（闭上耳朵）', () => {
     for (const name of ['title', 'aria-label']) {
       const value = getPropertyExpression(props!, name);
       expect(value, `静音徽标应有 ${name}`).toBeDefined();
-      expect(value!.getText(sourceFile), `${name} 应提示 omni 语音已关闭并可恢复`).toContain('语音已关闭');
+      const text = value!.getText(sourceFile);
+      expect(text, `${name} 应提示 omni 语音已关闭并可恢复`).toContain('已关闭');
+      expect(text, `${name} 应说明麦克风聆听也已停止`).toContain('麦克风');
+      expect(text, `${name} 应提示可点击睁开耳朵`).toContain('睁开耳朵');
     }
 
     const gate = badge.parent;
@@ -776,6 +820,14 @@ describe('消息详情 UI 重构', () => {
     expect(text).toContain('shownFinished');
     expect(text).toContain('展开全部');
     expect(text).toContain('formatTaskDuration');
+  });
+
+  it('已取消任务有独立的 UI 状态标签与样式', () => {
+    const text = sourceFile.text;
+    expect(text).toContain("const canceled = t && t.status === 'canceled';");
+    expect(text).toContain("canceled ? '已取消'");
+    expect(text).toContain("' is-canceled'");
+    expect(text).toContain('.ofish-task.is-canceled .ofish-task-state');
   });
 });
 
